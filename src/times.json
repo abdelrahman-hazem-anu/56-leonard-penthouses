@@ -1,0 +1,6 @@
+{
+  "note": "The three times of day, shared by the page and by the light bake. sun: compass bearing on the street grid and height, in degrees. skyTurn: where the sky picture is turned to, in full turns. sunlight: strength and colour where the sun hits a surface square on.",
+  "morning": { "sky": "sky-morning.webp", "skyTurn": -0.0611, "skyGain": [0.95, 1.02, 1.14], "sun": [112, 26], "sunlight": [10.4, 8.2, 5.6], "ground": [0.30, 0.28, 0.25] },
+  "sunset": { "sky": "sky.webp", "skyTurn": 0.05, "skyGain": [1.5, 1.52, 1.5] },
+  "night": { "sky": "sky-night.webp", "skyTurn": 0.05, "skyGain": [0.40, 0.47, 0.66], "sun": [205, 34] }
+}

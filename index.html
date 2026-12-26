@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>56 Leonard: walk through all ten penthouses</title>
+    <meta name="description" content="Ten imagined penthouses at the top of 56 Leonard Street, New York. Pick a floor, choose a room on the plan, step onto the balcony and look over the city." />
+    <meta name="theme-color" content="#14243A" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314243A'/%3E%3Cpath d='M10 5h11v5H10zM8 11h13v5H8zM11 17h12v5H11zM9 23h12v5H9z' fill='%23FFC21A'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <main id="stage">
+      <canvas id="view" tabindex="0" aria-label="3D view. Drag to look around, use the arrow keys to walk."></canvas>
+      <div id="tags" aria-hidden="true"></div>
+      <header id="head">
+        <h1>56 Leonard Street</h1>
+        <p>Ten penthouses, floors 52 to 60</p>
+      </header>
+      <button id="about-open" class="plain" type="button">About this concept</button>
+      <div id="title" aria-live="polite"><h2></h2><p></p><i aria-hidden="true"><b></b></i></div>
+      <p id="hint" role="status"></p>
+      <div id="hours" role="group" aria-label="Time of day">
+        <button type="button" data-hour="morning"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M15.8 4.2l-1.7 1.7M5.9 14.1l-1.7 1.7" /></svg><span>Morning</span></button>
+        <button type="button" data-hour="sunset"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.6 13.4a4.4 4.4 0 0 1 8.8 0M1.8 13.4h16.4M5.2 16.8h9.6M10 3.6v2.6M3.8 7l1.8 1.7M16.2 7l-1.8 1.7" /></svg><span>Sunset</span></button>
+        <button type="button" data-hour="night"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.6 11.9A7 7 0 0 1 8.1 3.4a7 7 0 1 0 8.5 8.5z" /></svg><span>Night</span></button>
+      </div>
+      <nav id="views" aria-label="Views">
+        <button type="button" data-view="tower">Tower</button>
+        <button type="button" data-view="inside">Inside</button>
+        <button type="button" data-view="balcony">Balcony</button>
+        <button type="button" data-view="street">Street</button>
+        <button type="button" data-view="area">Whole area</button>
+      </nav>
+      <div id="load" role="status"><span id="load-text">Building the city</span><i><b></b></i></div>
+    </main>
+    <section id="dock" aria-label="Penthouse plan">
+      <button id="fold" class="plain" type="button" aria-expanded="true" aria-controls="dock">Hide plan</button>
+      <div id="homes"></div>
+      <div id="plan"></div>
+      <div id="side">
+        <div id="card">
+          <h3></h3>
+          <p id="card-line"></p>
+          <p id="card-size"></p>
+          <button id="enter" type="button">Step inside</button>
+        </div>
+        <ul id="rooms" aria-label="Rooms"></ul>
+      </div>
+    </section>
+    <dialog id="about" aria-labelledby="about-t">
+      <h2 id="about-t">About this concept</h2>
+      <p>The tower, its height and its ten crown penthouses are real. The rooms, furniture and floor plans here are imagined, and sized to match published listings where they exist. This page has no connection with the building, its owners or its agents.</p>
+      <p>The city is drawn from New York City’s open building records. Furniture and materials come from Poly Haven, free under CC0. The paintings, rugs, skies, building fronts and street trees were made for this project with an image model.</p>
+      <p>Drag to look around. Click the floor or use the arrow keys to walk. Choose any room on the plan to be taken there, and click during a flight to speed it up.</p>
+      <form method="dialog"><button id="about-close">Close</button></form>
+    </dialog>
+    <noscript>This page is a 3D walk-through and needs JavaScript to run.</noscript>
+    <script>if (location.protocol === 'file:') document.getElementById('load-text').textContent = 'A double-click cannot open this page, because browsers only load its 3D files from a web server. Use the start file, or run this in the project folder: npm start'</script>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
