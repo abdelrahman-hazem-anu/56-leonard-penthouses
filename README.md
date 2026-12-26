@@ -2,6 +2,8 @@
 
 A 3D website of the ten crown penthouses of 56 Leonard Street, Tribeca, New York (floors 52 to 60). The drawn floor plan sits at the bottom. Click a room and you are taken there.
 
+**Walk through it in your browser: https://abdelrahman-hazem-anu.github.io/56-leonard-penthouses/** (free, nothing to install; the first view loads about 10 MB)
+
 ![The great room of Penthouse 55 at sunset. Below it, the floor plan with the room marked in yellow](docs/great-room.jpg)
 
 | ![The tower at sunset, with the ten penthouses at the top](docs/tower.jpg) | ![Lower Manhattan from the air at night](docs/area.jpg) |
