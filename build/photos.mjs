@@ -1,5 +1,5 @@
 // Turns the source photos in art-src/photo into what the page needs: a seamless sky for each time of day, a sheet of window bays, shop fronts and cut-out trees.
-// usage: node build/photos.mjs [skies|rest]
+// usage: node build/photos.mjs [skies|rest|people]
 import fs from 'node:fs'; import sharp from 'sharp'
 const src = 'art-src/photo/', out = 'public/photo/'; fs.mkdirSync(out, { recursive: true })
 const lin = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }), enc = (v) => { v = Math.min(1, Math.max(0, v)); return 255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055) }
@@ -58,7 +58,12 @@ async function trees() { // take the magenta out, also where it shines through t
   for (const i of [0, 1]) { const p = await raw(sharp(`${src}tree_${i + 1}.png`).resize(N, N)); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const s = (y * N + x) * 3, d = (y * N * 2 + i * N + x) * 4, [r, g, b] = [p.d[s], p.d[s + 1], p.d[s + 2]], k = Math.min(1, Math.max(0, (Math.min(r, b) - g - 6) / 215)), a = 1 - k; const f = (v, m) => (a > 0.08 ? Math.min(255, Math.max(0, (v - k * m) / a)) : 0); let c = a > 0.08 ? [f(r, 255), f(g, 0), f(b, 255)] : [52, 62, 26]; if (c[2] > c[1]) c[2] = c[1] * 0.8; if (c[0] > c[1] * 1.6 && a < 0.8) c[0] = c[1] * 1.2; o[d] = c[0]; o[d + 1] = c[1]; o[d + 2] = c[2]; o[d + 3] = Math.max(3, 255 * a) } }
   await sharp(o, { raw: { width: N * 2, height: N, channels: 4 } }).webp({ quality: 86, alphaQuality: 85 }).toFile(out + 'trees.webp')
 }
+async function people() { // two pictures of five people each, one above the other; the numbers of the cuts are in src/tower.js
+  const W = 1536, H = 856, o = Buffer.alloc(W * H * 2 * 4)
+  for (const i of [0, 1]) { const p = await raw(sharp(`${src}people_${i + 1}.png`).extract({ left: 0, top: 70, width: W, height: H })); for (let s = 0, d = i * W * H * 4; s < W * H * 3; s += 3, d += 4) { const [r, g, b] = [p.d[s], p.d[s + 1], p.d[s + 2]], k = Math.min(1, Math.max(0, (Math.min(r, b) - g - 34) / 200)), a = 1 - k, f = (v, m) => Math.min(255, Math.max(0, (v - k * m) / a)); let c = a > 0.3 ? [f(r, 255), f(g, 0), f(b, 255)] : [58, 54, 52]; if (k > 0.02) { const l = Math.max(c[1] * 1.25, Math.min(c[0], c[2]) * 0.75); c = [Math.min(c[0], l * 1.15), c[1], Math.min(c[2], l)] } o[d] = c[0]; o[d + 1] = c[1]; o[d + 2] = c[2]; o[d + 3] = 255 * a } }
+  await sharp(o, { raw: { width: W, height: H * 2, channels: 4 } }).resize(1152, 1284).webp({ quality: 88, alphaQuality: 90 }).toFile(out + 'people.webp')
+}
 const what = process.argv[2]
-if (what !== 'rest') await Promise.all([sky('sky', 'sky.webp', 988, 1), sky('morning', 'sky-morning.webp', 1012, 0.74), sky('night', 'sky-night.webp', 1016, 0.85)])
-if (what !== 'skies') await Promise.all([fronts(), shops(), trees()])
+if (what !== 'rest' && what !== 'people') await Promise.all([sky('sky', 'sky.webp', 988, 1), sky('morning', 'sky-morning.webp', 1012, 0.74), sky('night', 'sky-night.webp', 1016, 0.85)])
+if (what === 'people') await people(); else if (what !== 'skies') await Promise.all([fronts(), shops(), trees(), people()])
 for (const f of fs.readdirSync(out)) console.log(f, (fs.statSync(out + f).size / 1024) | 0, 'kB')

@@ -8,7 +8,8 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from geo import T, RX, RY, RZ, grid_faces
+from geo import T, RX, RY, RZ, grid_faces, full_speed
+full_speed()
 a = sys.argv[sys.argv.index('--') + 1:]; OUT = a[0] + '/cloth'; os.makedirs(OUT, exist_ok=True); t0 = time.time()
 log = lambda *m: print(f'[{time.time() - t0:5.0f}s]', *m, flush=True)
 at = lambda M, P: np.asarray(P, float) @ M[:3, :3].T + M[:3, 3]
@@ -108,6 +109,35 @@ def sheet(w, l, seg, pos):
     """One layer of cloth, w across and l along. pos(across, along) says where it starts."""
     f = Fabric(); nu, nv = round(w / seg), round(l / seg); u, v = np.meshgrid(np.linspace(-w / 2, w / 2, nu + 1), np.linspace(0, l, nv + 1)); f.grid = f.panel(nu, nv, pos(u.ravel(), v.ravel()), np.column_stack([u.ravel(), v.ravel()])); return f.done()
 
+# ---- upholstery: a cover sewn a little too large and filled until it is taut (Blender's own cloth does this part). Its seams are shorter than the cloth they hold, so it gathers along them
+def blow(f, seed=0, fill=2.5, ease=0.015, seam=0.04, bend=5.0, taut=25, shear=5, frames=50, pins=(), foam=0.0, even=0.5, rough=0.0015):
+    """fill: pressure inside; ease: how much too large the cover is; seam: how much shorter the seams are; pins: points that stay where they are; foam: how firmly the rest is held to the cut shape (large flat sides need it); even: 1 makes all gathers alike."""
+    r = np.random.default_rng(seed); n = f.n; P = f.P.copy(); w, q = r.uniform(3, 12, (6, 3)), r.uniform(0, 6, (6, 3)); P += rough * np.stack([sum(np.sin(f.P @ np.roll(w[k], j) + q[k, j]) for k in range(6)) / 2 for j in range(3)], 1)
+    bpy.ops.wm.read_factory_settings(use_empty=True); sc = bpy.context.scene; me = bpy.data.meshes.new('c'); me.from_pydata(P.tolist(), [], f.F.tolist()); ob = bpy.data.objects.new('c', me); sc.collection.objects.link(ob); W = np.zeros(n)
+    for l in getattr(f, 'seams', f.welts): l = np.asarray(l); d = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(f.P[l], axis=0), axis=1))]); a = r.uniform(0, 6, 4); W[l] = np.maximum(W[l], np.clip(0.72 + 0.28 * even + (1 - even) * 0.4 * sum(np.sin(d * k + c) for k, c in zip((9, 17, 31, 47), a)) / 2, 0.15, 1))
+    gs = ob.vertex_groups.new(name='shrink'); gs.add(range(n), 0.0, 'REPLACE'); [gs.add([int(i)], float(W[i]), 'REPLACE') for i in np.where(W > 0)[0]]; gp = ob.vertex_groups.new(name='pin'); fixed = np.broadcast_to(np.asarray(foam, float), n) ** 0.25; fixed = np.where(np.isin(np.arange(n), np.asarray(pins, int)), 1.0, fixed); [gp.add([int(i)], float(v), 'REPLACE') for i, v in enumerate(fixed) if v > 0]  # Blender takes the fourth power of the weight
+    m = ob.modifiers.new('c', 'CLOTH'); s = m.settings; s.quality = 6; s.mass = 0.02; s.air_damping = 1.0; s.tension_stiffness = s.compression_stiffness = taut; s.shear_stiffness = shear; s.bending_model = 'ANGULAR'; s.bending_stiffness = bend; s.tension_damping = s.compression_damping = s.shear_damping = 5; s.bending_damping = 0.5; s.use_pressure = True; s.uniform_pressure_force = fill
+    s.vertex_group_shrink = 'shrink'; s.shrink_min = -ease; s.shrink_max = seam; s.effector_weights.gravity = 0.0; m.collision_settings.use_collision = False; m.point_cache.frame_start = sc.frame_start = 1; m.point_cache.frame_end = sc.frame_end = frames
+    if fixed.any(): s.vertex_group_mass = 'pin'; s.pin_stiffness = 1.0
+    for i in range(1, frames + 1): sc.frame_set(i)
+    e = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh(); q = np.empty(n * 3); e.vertices.foreach_get('co', q); f.P0, f.P = f.P, q.reshape(-1, 3).astype(float); log('filled', n, 'points, size', np.ptp(f.P, axis=0).round(3), 'ok' if np.isfinite(f.P).all() and np.ptp(f.P, axis=0).max() < 5 else 'BLEW UP'); return f
+def firm(f, most, keep=0.85, wide=0.045):
+    """What foam inside does: the cover stands out from the cut shape by no more than this. Only its broad bulge is held back; gathers and creases stay."""
+    N = normals(f.P0, f.F); d = ((f.P - f.P0) * N).sum(1); e = np.concatenate([np.stack([q[0], q[1]], 1) for q in f.th]); L = np.linalg.norm(f.P0[e[:, 0]] - f.P0[e[:, 1]], axis=1).mean(); e = np.concatenate([e, e[:, ::-1]]); c = np.maximum(np.bincount(e[:, 0], minlength=f.n), 1); low = d
+    for _ in range(int(2 * (wide / L) ** 2)): low = np.bincount(e[:, 0], low[e[:, 1]], f.n) / c
+    m = np.broadcast_to(np.asarray(most, float), d.shape); f.P = f.P + N * (np.where(low > 0, m * np.tanh(low / m), low) + (d - low) * keep - d)[:, None]; return f
+def against(x, lim, give=0.25): return np.where(np.abs(x) > lim, np.sign(x) * (lim + (np.abs(x) - lim) * give), x)  # pressed flat by a neighbour
+def soften(d, s): return s * np.logaddexp(0, d / s)  # keeps a distance above zero without a crease
+def loop(P, tol=0.0007):
+    """A closed line with only the points it needs."""
+    P = np.asarray(P); n = len(P); keep = np.zeros(n + 1, bool); Q = np.concatenate([P, P[:1]]); far = int(np.argmax(np.linalg.norm(P - P[0], axis=1))); keep[[0, far, n]] = True; todo = [(0, far), (far, n)]
+    while todo:
+        i, j = todo.pop()
+        if j - i < 2: continue
+        a, d = Q[i], Q[j] - Q[i]; L = np.linalg.norm(d) + 1e-9; e = np.linalg.norm(np.cross(Q[i + 1:j] - a, d / L), axis=1); k = int(np.argmax(e))
+        if e[k] > tol: keep[i + 1 + k] = True; todo += [(i, i + 1 + k), (i + 1 + k, j)]
+    return np.where(keep[:n])[0]
+
 # ---- finishing: smooth normals, only the faces one can see, and a picture to check
 def relax(f, n=2, k=0.4):
     e = np.concatenate([np.stack([q[0], q[1]], 1) for q in f.th]); e = np.concatenate([e, e[:, ::-1]]); c = np.maximum(np.bincount(e[:, 0], minlength=f.n), 1)[:, None]
@@ -127,6 +157,7 @@ def save(piece, parts, solids=(), cull=False, far=0.35, down=-0.55, share=0):
         tree = BVHTree.FromPolygons(V0, F0); g = np.random.default_rng(1); D = g.normal(size=(36, 3)); D /= np.linalg.norm(D, axis=1, keepdims=True)
     for n, (f, tag, welt) in enumerate(parts):
         P, F, U = f.P, f.F, f.U; N = normals(P, F)
+        if hasattr(f, 'seams') and not f.welts: q = np.unique(np.round(P / 0.0004).astype(int), axis=0, return_inverse=True)[1].ravel(); N = np.stack([np.bincount(q, N[:, k]) for k in range(3)], 1)[q]; N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12  # where two edges meet they are sewn together
         if cull:
             seen = np.zeros(len(P), bool)
             for i in range(len(P)):
@@ -136,17 +167,18 @@ def save(piece, parts, solids=(), cull=False, far=0.35, down=-0.55, share=0):
             for _ in range(2): near = seen[F].any(1); seen[F[near].ravel()] = True  # keep a margin round what can be seen
             ok = seen[F].any(1); F, U = F[ok], U[ok]
         if not cull: low = (P[F][:, :, 2] < 0.012).all(1) & (N[F][:, :, 2].mean(1) < -0.6); F, U = F[~low], U[~low]  # undersides
-        P1, N1, C, uv = slim(P, N, F, U, share * len(F) / sum(len(q[0].F) for q in parts) if share else 0)
+        P1, N1, C, uv = slim(P, N, F, U, share * len(F) / sum(len(q[0].F) for q in parts if not getattr(q[0], 'whole', 0)) if share and not getattr(f, 'whole', 0) else 0)
         whole, thin = (BVHTree.FromPolygons(Q.tolist(), G.tolist()) for Q, G in ((P, F), (P1, C))); miss = [0, 0]; e = np.sort(np.concatenate([F[:, [k, (k + 1) % 4]] for k in range(4)]), 1); e, c_ = np.unique(e, axis=0, return_counts=True); rim = np.zeros(len(P), bool); rim[e[c_ == 1].ravel()] = True
         for _ in range(2): rim[F[rim[F].any(1)].ravel()] = True  # open edges are allowed to move a little
         spot = []  # look straight at the full piece: the thinned one must be there too, with its face this way
-        for i in np.random.default_rng(3).choice(np.setdiff1d(np.unique(F), np.where(rim)[0]), 6000):
+        inner = np.setdiff1d(np.unique(F), np.where(rim)[0])
+        for i in np.random.default_rng(3).choice(inner, 6000) if len(inner) else ():
             o, q = Vector(P[i] + N[i] * 0.03), Vector(-N[i]); a_ = whole.ray_cast(o, q, 0.034)
             if a_[0] is None or a_[1].dot(q) > -0.3: continue
             b_ = thin.ray_cast(o, q, 0.05); miss[0] += b_[0] is None; spot += [np.round(P[i], 2).tolist()] if b_[0] is None else []; miss[1] += b_[0] is not None and b_[1].dot(q) > 0
         if sum(miss): log(piece, tag, 'HOLES', miss[0], 'turned', miss[1], 'of 6000', spot[:3])
         key = np.column_stack([C.ravel(), np.round(uv.reshape(-1, 2) * 8192).astype(int)]); _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True); t = inv.reshape(-1, 3); i = C.ravel()[first]; uv = uv.reshape(-1, 2)
-        out[f'V{n}'], out[f'N{n}'], out[f'U{n}'], out[f'F{n}'], out[f'm{n}'] = P1[i].astype(np.float32), N1[i].astype(np.float32), uv[first].astype(np.float32), t.astype(np.int32), tag; tris += len(t); L = [np.asarray(l) for l in f.welts] if welt else []; out[f'w{n}'] = welt; out[f'W{n}'] = np.concatenate([P[l] + N[l] * welt * 0.4 for l in L]).astype(np.float32) if L else np.zeros((0, 3), np.float32); out[f'L{n}'] = np.array([len(l) for l in L], int)
+        out[f'V{n}'], out[f'N{n}'], out[f'U{n}'], out[f'F{n}'], out[f'm{n}'] = P1[i].astype(np.float32), N1[i].astype(np.float32), uv[first].astype(np.float32), t.astype(np.int32), tag; tris += len(t); L = [np.asarray(l) for l in f.welts] if welt else []; out[f'w{n}'] = welt; fine = hasattr(f, 'seams'); L = [l[loop(P[l])] for l in L] if fine else L; out[f'W{n}'] = np.concatenate([P[l] + N[l] * welt * 0.4 for l in L]).astype(np.float32) if L else np.zeros((0, 3), np.float32); out[f'L{n}'] = np.array([len(l) for l in L], int); out[f's{n}'] = 1 if fine else 3
     np.savez_compressed(f'{OUT}/{piece}.npz', n=len(parts), **out); log(piece, 'saved', len(parts), 'parts', tris, 'triangles'); look(piece, parts, solids)
 def slim(P, N, F, U, want):
     """Fewer triangles where the cloth is smooth; the shading still comes from the full piece. Returns points, normals, triangles and their uvs."""
@@ -182,7 +214,43 @@ def cushion(seed, w, h, thick, foot=0.16, lean=1.25, yaw=0.0, roll=0.0, x=0.0, t
     hits = hits or [Plane((0, 0, 0), (0, 0, 1), 0.9), Plane((0, 0, 0), (0, -cos(tilt), sin(tilt)), 0.5)]
     settle(f, hits, secs, volume=w * h * thick * 0.56, plump=plump, fill=thick, bend=bend, gather=gather, ease=ease, seed=seed, rough=0.003, drag=2.5, g=g, foam=hold); relax(f, 1); return (f, tag, welt)
 def toss(*q, **k): return [cushion(*q, **k)], [FLOOR, rest(k.get('tilt', 0.2))]
-def loose(seed): return toss(seed, 1.04, 0.56, 0.23, 0.2, 1.36, tilt=0.1, gather=0.965, bend=0.06, seg=0.02, g=3, ease=0.999, hold=0.0014)
+def filled(seed, w=1.0, d=0.82, h=0.17, plan=None, r=0.045, seg=0.0138, crown=0.036, side=0.014, sat=0.012, welt=0.0036, lim=0.503, **k):
+    """A seat cushion: full, gathered along its seams, a little hollow where people sit."""
+    f = boxed(w, d, h, seg, r, T(0, 0, 0.004), plan); f.seams = f.welts; low = np.where(f.P[:, 2] < 0.006)[0]; N = normals(f.P, f.F); blow(f, seed, pins=low, **{**dict(bend=8.0), **k}); firm(f, side + (crown - side) * np.clip(N[:, 2], 0, 1) ** 2); g = np.random.default_rng(seed); x, y, z = f.P.T; up = np.clip((z - h * 0.8) / (h * 0.3), 0, 1)
+    if sat: f.P[:, 2] -= up * sat * np.exp(-((x - g.uniform(-0.08, 0.08)) / 0.23) ** 2 - ((y + 0.03) / 0.2) ** 2)
+    if lim: f.P[:, 0] = against(f.P[:, 0], lim)
+    f.welts = f.welts[:1]; return [(f, 'main', welt)], [FLOOR]
+def leant(seed, w=1.0, h=0.53, t=0.1, crown=0.09, lean=1.40, tilt=0.1, seg=0.0142, r=0.05, welt=0.0036, lim=0.512, slump=0.22, drop=0.014, **k):
+    """A loose back cushion, fuller towards its foot, leaning on the frame of a sofa. The origin is where the frame meets the seat."""
+    f = boxed(w, h, t, seg, r, T(0, 0, -t / 2)); f.seams = f.welts; blow(f, seed, **k); firm(f, crown, 1.0); x, y, z = f.P.T; up = np.clip(y / h + 0.5, 0, 1); z = z * (1 + slump * (0.6 - up) * 1.6); y = y - drop * up ** 2 * np.maximum(0, 1 - (2 * x / w) ** 2); f.P = np.column_stack([against(x, lim), y, z])
+    M = RX(lean) @ T(0, h / 2, 0); f.P = at(M, f.P); f.P[:, 2] = soften(f.P[:, 2] + 0.012, 0.009); n = np.array([0, -cos(tilt), sin(tilt)]); d = f.P @ n; f.P += np.outer(-np.percentile(d, 4) + 0.0 * d, n); d = f.P @ n; f.P += np.outer(soften(d, 0.012) - d, n); return [(f, 'main', welt)], [FLOOR, rest(tilt)]
+def knife(seed, w, h, full=0.085, foot=0.13, lean=1.3, yaw=0.0, roll=0.0, tilt=0.2, chop=0.0, seg=0.0125, taper=0.05, welt=0.003, **k):
+    """A stuffed pillow with one seam round its edge, set down on its lower edge and leaning."""
+    f = sack(w, h, seg, taper, round_=0.05); f.seams = f.welts; blow(f, seed, **{**dict(fill=2.0, ease=0.010, seam=0.028, bend=8.0, even=0.6), **k}); firm(f, full * 1.15, 1.0); x, y, z = f.P.T; up = np.clip(y / h + 0.5, 0, 1); f.P[:, 2] *= 1 + 0.35 * (0.5 - up)
+    if chop: f.P[:, 1] -= chop * h * np.exp(-(x / (0.17 * w)) ** 2) * up ** 3; f.P[:, 2] *= 1 - 0.55 * chop / 0.1 * np.exp(-(x / (0.12 * w)) ** 2) * up ** 2
+    M = T(0, -foot, 0.0) @ RZ(yaw) @ RX(lean) @ T(0, h / 2, 0) @ RZ(roll); f.P = at(M, f.P); f.P[:, 2] = soften(f.P[:, 2] - np.percentile(f.P[:, 2], 1.5) + 0.004, 0.008); n = np.array([0, -cos(tilt), sin(tilt)]); d = f.P @ n; f.P += np.outer(soften(d, 0.012) - d, n) if d.min() < 0.03 else 0; return [(f, 'main', welt)], [FLOOR, rest(tilt)]
+def outline(w, h, top, foot): 
+    """A shape to cut: w wide, h high, rounded above and below by different radii."""
+    def plan(u, v): x, y = w / 2 * u, h / 2 * v; r = np.where(v > 0, top, foot); ix, iy = np.clip(x, r - w / 2, w / 2 - r), np.clip(y, r - h / 2, h / 2 - r); ex, ey = x - ix, y - iy; l = np.hypot(ex, ey); k = np.where(l > 0, np.maximum(np.abs(ex), np.abs(ey)) / np.maximum(l, 1e-9), 1); return ix + ex * k, iy + ey * k
+    return plan
+def arm(seed, w=0.24, h=0.53, d=1.0, seg=0.0165, welt=0.0036, **k):
+    """The arm of a sofa: cloth wrapped over it from side to side, with a panel sewn into each end. The origin is the middle of its foot; the front looks to -y."""
+    f = boxed(w, h, d, seg, 0.05, T(0, d / 2, h / 2) @ RX(pi / 2), outline(w, h, 0.075, 0.02)); f.seams = f.welts; low = np.where(f.P[:, 2] < 0.012)[0]; N = normals(f.P, f.F); blow(f, seed, pins=low, **{**dict(fill=2.0, ease=0.010, seam=0.03, bend=8.0), **k}); firm(f, 0.008 + 0.012 * np.clip(N[:, 2], 0, 1) + 0.010 * np.clip(-N[:, 1], 0, 1), 0.7); return [(f, 'main', welt)], [FLOOR]
+def panel(seed, w=0.56, h=1.12, t=0.085, top=0.035, foot=0.03, puff=(0.010, 0.028), hem=False, **k):
+    """An upright padded panel for the head of a bed or the outside of a sofa. The origin is the middle of its foot, at the back; the front looks to -y."""
+    f = boxed(w, h, t, 0.0155, 0.03, T(0, 0, h / 2) @ RX(pi / 2), outline(w, h, top, foot)); f.seams = f.welts; back = np.where((f.P[:, 1] > -0.004) | (hem & (f.P[:, 2] < 0.004)))[0]; N = normals(f.P, f.F); blow(f, seed, pins=back, **{**dict(ease=0.012, seam=0.04, bend=6.0), **k}); firm(f, puff[0] + puff[1] * np.clip(-N[:, 1], 0, 1) ** 2); f.P[:, 0] = against(f.P[:, 0], w / 2 + 0.001, 0.15); f.welts = f.welts[:1]; return [(f, 'main', 0.003)], [FLOOR]
+def hugging(seed, R=0.335, arms=0.24, t=0.052, z0=0.10, z1=0.73, zi=0.10, slope=0.13, tilt=0.09, ribs=13, seg=0.0135, deep=0.013, inward=0.0, welt=0.0034, sweep=pi / 2, **k):
+    """The back of a chair that runs on into its arms. ribs: upright channels stitched into the inside. The origin is on the floor under the middle of the seat; the back stands at +y."""
+    L = 2 * (R * sweep + arms); nu = int(round(L / seg / 2)) * 2; l = np.linspace(-1, 1, nu + 1); l = np.sign(l) * (1 - (1 - np.abs(l)) ** 1.35) * L / 2; al = np.abs(l); sg = np.sign(l); bent = np.minimum(al, R * sweep) / R; run = np.maximum(al - R * sweep, 0); th_ = bent; ex, ey = np.sin(th_) * sg, np.cos(th_); cx = R * np.sin(th_) * sg + run * np.cos(th_) * sg * (1 if sweep < pi / 2 else 0) - inward * sg * (run / max(arms, 1e-6)) ** 2; cy = R * np.cos(th_) - run * np.sin(th_)
+    g = np.clip((al - (L / 2 - t)) / t, 0, 1); e = np.maximum(np.sqrt(1 - g ** 2), 0.0005); top = z1 - slope * (al / (L / 2)) ** 2.2 - t * 0.5 * (1 - e); T_ = t * e; zt = top - T_; no, ni, na = round((z1 - z0) / seg), round((z1 - zi) / seg), max(8, round(pi * t / seg)); S = []
+    for q in np.linspace(0, 1, no + 1)[:-1]: S.append((np.ones(nu + 1), z0 + (zt - z0) * q))
+    for q in np.linspace(0, pi, na + 1): S.append((np.full(nu + 1, cos(q)), zt + sin(q) * T_))
+    for q in np.linspace(0, 1, ni + 1)[1:]: S.append((-np.ones(nu + 1), zt + (zi - zt) * q))
+    rows = len(S); c = np.array([q[0] for q in S]); z = np.array([q[1] for q in S]); off = c * T_ + tilt * np.maximum(z - z0, 0) * (0.35 + 0.65 * np.cos(th_) ** 2 if sweep >= pi / 2 else 1); inner = np.zeros(rows, bool); inner[no + na * 5 // 8:] = True; ch = np.zeros(nu + 1, bool)
+    if ribs: at_ = np.round(np.linspace(0, nu, ribs + 2)[1:-1]).astype(int); ch[at_] = True; near = np.min(np.abs(l[:, None] - l[at_]), axis=1); gap_ = np.diff(l[at_]).mean(); full = np.sqrt(np.clip(1 - (1 - np.minimum(near, gap_ / 2) / (gap_ / 2)) ** 2, 0, 1)); down = np.clip((np.arange(rows) - no - na * 0.45) / (na * 0.4), 0, 1)[:, None]; off = off + down * e * (deep * 0.6 - full * deep * 1.6)  # each channel already stands out, so the cloth is only too wide across it
+    X, Y = cx + ex * off, cy + ey * off; P = np.stack([X, Y, z], 2).reshape(-1, 3); f = Fabric(); gi = f.panel(nu, rows - 1, P, np.column_stack([np.tile(l, rows), np.repeat(np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(np.stack([X, Y, z], 2)[:, nu // 2], axis=0), axis=1))]), nu + 1)])); f.done(); N = normals(f.P, f.F); m = f.P[gi[2, nu // 2]] ; f.F, f.U = (f.F, f.U) if N[gi[2, nu // 2]][1] > 0 else (f.F[:, ::-1], f.U[:, ::-1])
+    pins = np.concatenate([gi[0], gi[-1], gi[:, 0], gi[:, -1]] + ([gi[no + na * 3 // 4:, :][:, ch].ravel()] if ribs else [])); inside = np.repeat(np.arange(rows) >= no + na // 2, nu + 1)
+    f.seams = [gi[no]] + ([gi[no + na * 3 // 4:, j] for j in np.where(ch)[0]] if ribs else []); f.welts = []; blow(f, seed, pins=pins, **{**dict(fill=2.0, ease=0.005 if ribs else 0.012, seam=0.022 if ribs else 0.03, bend=6.0 if ribs else 8.0), **k}); firm(f, np.where(inside, 0.03 if ribs else 0.016, 0.007), 0.8 if ribs else 0.7, 0.02 if ribs else 0.045); return [(f, 'main', 0)], [FLOOR]
 
 def grid_of(P, F): return P, F
 def boxes(*q):  # simple blocks, for the preview only
@@ -227,12 +295,32 @@ def bed(w, seed, kind):
     # a throw across the foot, gathered loosely into soft folds
     W2, L2, k = w + 0.72, 1.0, 0.74; yc = -L / 2 + 0.62; ph_ = g.uniform(0, 6, 3)
     def lay(c, l): q = l - L2 / 2; return np.column_stack([c + 0.03 * np.sin(l * 5), yc + q * k + 0.03 * np.sin(c * 2.2 + ph_[0]) + c * 0.03, 0.11 + 0.032 * np.sin(l * 2 * pi / 0.145 + ph_[1] + 0.8 * np.sin(c * 1.7)) + 0.0 * c])
-    h = sheet(W2, L2, 0.023, lay); h.P[:, 2] += 0.0; settle(h, [Solid(f.P, skin, 0.75, 0.12, 3), Box(*base, 0.04, 0.4)], 1.1, bend=0.02, shear=0.1, ease=1.0, gap=0.007, seed=seed + 1, rough=0.002, drag=3, wait=0.0, g=7, squash=0.5); relax(h, 1); lined(h, 0.009); parts.append((h, 'bed', 0)); return parts, S, True
+    h = sheet(W2, L2, 0.023, lay); h.P[:, 2] += 0.0; settle(h, [Solid(f.P, skin, 0.75, 0.12, 3), Box(*base, 0.04, 0.4)], 1.1, bend=0.02, shear=0.1, ease=1.0, gap=0.007, seed=seed + 1, rough=0.002, drag=3, wait=0.0, g=7, squash=0.5); relax(h, 1); lined(h, 0.009); parts.append((h, 'bed', 0))
+    # it weighs on the duvet: a slight dent under it and along its hem, which therefore lies on the duvet and never in it
+    near = KDTree(len(h.P)); [near.insert(q_, i_) for i_, q_ in enumerate(h.P.tolist())]; near.balance(); e = np.clip((0.065 - np.array([near.find(q_)[2] for q_ in f.P.tolist()])) / 0.045, 0, 1); e = e * e * (3 - 2 * e); N_ = normals(f.P, skin); N_[lining], e[lining] = N_[face], e[face]; f.P -= N_ * 0.007 * e[:, None]; return parts, S, True
 def armthrow(seed):
-    """A blanket over the left arm of a sofa. The origin is the outer foot of the arm; x runs along the seat."""
-    arm, st = ((0.11, 0, 0.325), (0.22, 1.2, 0.51)), ((0.8, 0, 0.225), (1.16, 1.2, 0.46)); g = np.random.default_rng(seed); path = np.array([(-0.03, 0.12), (-0.03, 0.6), (0.0, 0.64), (0.24, 0.64), (0.27, 0.62), (0.29, 0.52), (0.34, 0.50), (1.1, 0.50)]); d = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(path, axis=0).T))]); L = 1.45; k = 0.62; W = 0.86; p = g.uniform(0, 6, 3)
-    def lay(c, l): return np.column_stack([np.interp(l, d, path[:, 0]) - 0.02 * np.sin(c * 2 * pi / 0.15 + p[0]) * (l < 0.5), c * k + 0.04 * np.sin(l * 3 + p[1]) - 0.05 * l, np.interp(l, d, path[:, 1]) + 0.02 * np.sin(c * 2 * pi / 0.15 + p[0] + 0.6 * np.sin(l * 4)) * (l >= 0.5)])
-    f = sheet(W, L, 0.021, lay); settle(f, [Box(*arm, 0.06, 0.7), Box(*st, 0.05, 0.7)], 1.1, bend=0.02, shear=0.1, gap=0.007, seed=seed, rough=0.002, drag=3, wait=0.0, g=7, squash=0.5); relax(f, 1); lined(f, 0.009); return [(f, 'bed', 0)], [boxes(arm, st)], True
+    """A fringed blanket thrown over the left arm of a sofa. The origin is the outer foot of the arm; x runs along the seat. It falls from just above onto the real arm and cushion, in every variant and in the size they have in the big sofas (Rooms.sofa)."""
+    def got(name, M, wide=1.0, deep=1.0): q = np.load(f'{OUT}/{name}.npz'); return at(M @ np.diag([wide, deep, 1.0, 1.0]), q['V0']), q['F0'] if wide > 0 else q['F0'][:, ::-1]
+    S = [got(n, T(0.12, 0.14, 0.066), 1.0, 1.02) for n in ('arm0', 'arm1')] + [got(f'seat{j}', T(0.777, 0.033, 0.264), t * 1.0616, 1.0036) for j in range(3) for t in (1, -1)] + [boxes(((0.65, 0.1, 0.16), (0.82, 0.8, 0.2)))]; g = np.random.default_rng(seed); W, L, k = 0.92, 1.42, 0.66; path = np.array([(-0.06, 0.16), (-0.055, 0.60), (-0.02, 0.665), (0.12, 0.69), (0.25, 0.665), (0.30, 0.60), (0.36, 0.545), (1.2, 0.535)]); d = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(path, axis=0).T))]); p = g.uniform(0, 6, 8)
+    def lay(c, l):
+        w = 0.55 * np.sin(c * 2 * pi / 0.21 + p[0] + 0.9 * np.sin(l * 2.3 + p[1])) + 0.35 * np.sin(c * 2 * pi / 0.13 + p[2] + 1.3 * np.sin(l * 3.1 + p[3])) + 0.2 * np.sin(c * 2 * pi / 0.33 + p[4] + l * 2.0); nx, nz = np.interp(l, d, np.gradient(path[:, 1], d)), np.interp(l, d, np.gradient(path[:, 0], d)); a = 0.026 * (1 - 0.35 * np.exp(-((l - 0.62) / 0.2) ** 2)); return np.column_stack([np.interp(l, d, path[:, 0]) - nx * (w + 1) * a, c * k + 0.05 * np.sin(l * 2.1 + p[5]) - 0.07 * l, np.interp(l, d, path[:, 1]) + nz * (w + 1) * a])
+    f = sheet(W, L, 0.0165, lay); fall(f, S, seed); relax(f, 1); ends = [(f.grid[0], f.grid[2]), (f.grid[-1], f.grid[-3])]; cut = [(f.P[a], f.P[a] - f.P[b]) for a, b in ends]; lined(f, 0.007); q = Fabric(); q.whole = True; V, F, U = [], [], []; under = [BVHTree.FromPolygons(np.asarray(v).tolist(), [tuple(map(int, t)) for t in f_]) for v, f_ in S]
+    def lie(p): z = [h[0].z + 0.0045 for h in (t.ray_cast(Vector((p[0], p[1], 2.0)), Vector((0, 0, -1))) for t in under) if h[0]]; return np.array([p[0], p[1], max([p[2], *z])]) # on the cushion, not in it
+    for e, (A, D) in enumerate(cut):  # a fringe of twisted threads at both ends
+        s_ = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(A, axis=0), axis=1))]); n = int(W / 0.0095); D = D / np.linalg.norm(D, axis=1, keepdims=True)
+        for x in (np.arange(n) + 0.5) / n * s_[-1]:
+            a, b = (np.array([np.interp(x, s_, Q[:, j]) for j in range(3)]) for Q in (A, D)); side = np.array([np.interp(min(x + 0.01, s_[-1]), s_, A[:, j]) for j in range(3)]) - a; side = side / (np.linalg.norm(side) + 1e-9); b = b + side * g.normal(0, 0.10) + (np.array([0, 0, -1.2]) if e == 0 else np.zeros(3)); b = b / np.linalg.norm(b); l = g.uniform(0.05, 0.06); up = np.array([0, 0, 1.0] if e else [-1.0, 0, 0]); r0 = 0.0032; bow = g.normal(0, 0.006); m = len(V); turn = np.cross(side, b) @ up > 0
+            for k_, (o, c_) in enumerate(((0.0, 1.0), (0.5, 0.95), (1.0, 0.85))): c0 = a + b * l * o + side * bow * o * o; c0 = lie(c0 - np.array([0, 0, 0.014 * o])) if e else c0; V += [c0 + (side * cos(t) + up * sin(t)) * r0 * c_ for t in (0, pi / 2, pi)]; U += [(x + t_ * 0.004, l * o) for t_ in range(3)]
+            for r in range(2): F += [(q_ if turn else q_[::-1]) for q_ in ((m + 3 * r + i, m + 3 * r + 3 + i, m + 3 * r + 4 + i, m + 3 * r + 1 + i) for i in range(2))]
+    q.P, q.F = np.array(V), np.array(F); q.U = np.array(U)[q.F]; q.n = len(V); N = normals(q.P, q.F); c = q.P[q.F].mean(1); return [(f, 'bed', 0), (q, 'bed', 0)], S, True
+def fall(f, solids, seed=0, frames=62, bend=0.6, taut=12, mass=0.22, gap=0.005, hold=()):
+    """Lets a sheet drop onto things and lie on them (Blender's cloth, with friction and with its own folds in the way)."""
+    bpy.ops.wm.read_factory_settings(use_empty=True); sc = bpy.context.scene; me = bpy.data.meshes.new('c'); me.from_pydata(f.P.tolist(), [], f.F.tolist()); ob = bpy.data.objects.new('c', me); sc.collection.objects.link(ob)
+    for V, F in solids: q = bpy.data.meshes.new('s'); q.from_pydata([tuple(map(float, v)) for v in V], [], [tuple(map(int, t)) for t in F]); o = bpy.data.objects.new('s', q); sc.collection.objects.link(o); o.modifiers.new('c', 'COLLISION'); o.collision.thickness_outer = 0.004; o.collision.thickness_inner = 0.05; o.collision.cloth_friction = 25; o.collision.damping = 0.6
+    m = ob.modifiers.new('c', 'CLOTH'); s = m.settings; s.quality = 7; s.mass = mass; s.air_damping = 2.0; s.tension_stiffness = s.compression_stiffness = taut; s.shear_stiffness = 3; s.bending_model = 'ANGULAR'; s.bending_stiffness = bend; s.tension_damping = s.compression_damping = s.shear_damping = 8; s.bending_damping = 0.8
+    c = m.collision_settings; c.use_collision = True; c.distance_min = gap; c.collision_quality = 3; c.friction = 25; c.use_self_collision = True; c.self_distance_min = gap; c.self_friction = 12; m.point_cache.frame_start = sc.frame_start = 1; m.point_cache.frame_end = sc.frame_end = frames
+    for i in range(1, frames + 1): sc.frame_set(i)
+    e = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh(); q = np.empty(f.n * 3); e.vertices.foreach_get('co', q); f.P = q.reshape(-1, 3).astype(float); log('fallen', f.n, 'points, size', np.ptp(f.P, axis=0).round(3), 'lowest', f.P[:, 2].min().round(3), 'ok' if np.isfinite(f.P).all() and np.ptp(f.P, axis=0).max() < 4 else 'BLEW UP'); return f
 def curtain(piece, seed, w=0.8, h=3.0, full=2.15, n=6):
     """A curtain on a track. Its folds are the curve a strip of cloth takes when it is pushed together: they hang straight from the tape and loosen a little on the way down. Drawn, not simulated: a simulation dents them."""
     g = np.random.default_rng(seed); Z = np.array([0, 0.052, 0.058, 0.064, 0.2, 0.45, 0.8, 1.2, 1.6, 2.0, 2.35, 2.62, 2.82, 2.93, 3.0]) * h / 3; W = w * full; s = np.linspace(0, 1, 4001); size = g.uniform(0.85, 1.15, n); fold = np.interp(s, np.concatenate([[0], np.cumsum(size)]) / size.sum(), np.arange(n + 1)); k = np.arange(n + 1); a, p, q = 1.565 * g.uniform(0.95, 1.05, n + 1), g.uniform(0, 6, n + 1), g.uniform(0, 6, n + 1); rows = []
@@ -244,14 +332,20 @@ def curtain(piece, seed, w=0.8, h=3.0, full=2.15, n=6):
     c, l = np.meshgrid(s[at] * W - W / 2, h - Z); F = grid_faces(len(at) - 1, len(Z) - 1)[:, ::-1]; np.savez_compressed(f'{OUT}/{piece}.npz', n=1, V0=V.astype(np.float32), N0=N.astype(np.float32), U0=np.column_stack([c.ravel(), l.ravel()]).astype(np.float32), F0=F.astype(np.int32), m0='main', w0=0, W0=np.zeros((0, 3), np.float32), L0=np.zeros(0, int))
     d = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]); log(piece, 'saved', len(V), 'points', len(F), 'triangles, turned over', int(((d * N[F].sum(1)).sum(1) <= 0).sum()), 'deep %.3f' % np.ptp(V[:, 1])); bpy.ops.wm.read_factory_settings(use_empty=True); f = Fabric(); f.P, f.F = V, F; look(piece, [(f, 'main', 0)], [FLOOR])
 round_plan = lambda R, n=2.6: (lambda u, v: (lambda m, r: (R * u * m / r, R * v * m / r))(np.maximum(np.abs(u), np.abs(v)) + 1e-12, (np.abs(u) ** n + np.abs(v) ** n) ** (1 / n) + 1e-12))
+def seat_plan(a, back, front):
+    """The outline of a seat between two arms: half a circle behind, nearly square in front."""
+    def plan(u, v): n = np.where(v > 0, 2.15, 7.0); m = np.maximum(np.abs(u), np.abs(v)) + 1e-12; r = (np.abs(u) ** n + np.abs(v) ** n) ** (1 / n) + 1e-12; return a * u * m / r, np.where(v > 0, back, front) * v * m / r
+    return plan
 PIECES = {
 
     'bedA': lambda: bed(2.1, 21, 'one'), 'bedB': lambda: bed(2.1, 22, 'three'), 'bedC': lambda: bed(1.8, 23, 'two'), 'bedD': lambda: bed(1.8, 24, 'one'), 'armthrow': lambda: armthrow(31), 'curtain0': lambda: curtain('curtain0', 41), 'curtain1': lambda: curtain('curtain1', 42),
-    'bench': lambda: seat(51, 1.5, 0.46, 0.13, r=0.04), 'round': lambda: seat(52, 0.6, 0.6, 0.14, plan=round_plan(0.3), seg=0.02), 'pad': lambda: seat(53, 0.5, 0.48, 0.075, r=0.07, seg=0.018, ease=1.012),
-    'seat0': lambda: seat(1), 'seat1': lambda: seat(2), 'seat2': lambda: seat(3),
-    'back0': lambda: loose(4), 'back1': lambda: loose(5), 'back2': lambda: loose(6),
-    'toss0': lambda: toss(7, 0.56, 0.56, 0.17, foot=0.13, lean=1.3, hold=0.0014, ease=0.996, bend=0.05, gather=0.965), 'toss1': lambda: toss(8, 0.52, 0.52, 0.16, foot=0.1, lean=1.3, yaw=0.12, roll=0.05, hold=0.0014, ease=0.996, bend=0.05, gather=0.965), 'toss2': lambda: toss(9, 0.6, 0.6, 0.18, foot=0.14, lean=1.3, yaw=-0.08, roll=-0.03, hold=0.0014, ease=0.996, bend=0.05, gather=0.965), 'lumbar': lambda: toss(10, 0.68, 0.38, 0.15, 0.12, 1.25, yaw=0.06, roll=0.02, hold=0.0014, ease=0.996, bend=0.05, gather=0.965),
+    'bench': lambda: filled(51, 1.5, 0.46, 0.13, r=0.04, crown=0.024, side=0.012, sat=0, lim=0, seg=0.0150), 'nest': lambda: filled(52, 0.556, 0.6, 0.15, plan=seat_plan(0.278, 0.29, 0.30), crown=0.036, side=0.010, sat=0.008, lim=0, seg=0.0125), 'pad': lambda: filled(53, 0.5, 0.48, 0.07, r=0.07, crown=0.02, side=0.010, sat=0.004, lim=0, seg=0.0125, seam=0.035),
+    'seat0': lambda: filled(1, fill=2.0, bend=9), 'seat1': lambda: filled(2, fill=2.6, bend=5, ease=0.018), 'seat2': lambda: filled(3, fill=2.0, bend=7, seam=0.05, ease=0.02),
+    'back0': lambda: leant(4, fill=2.2, bend=7), 'back1': lambda: leant(5, fill=2.6, bend=5, ease=0.02), 'back2': lambda: leant(6, fill=2.0, bend=8, seam=0.055, drop=0.022),
+    'toss0': lambda: knife(7, 0.56, 0.56, foot=0.13), 'toss1': lambda: knife(8, 0.52, 0.52, foot=0.1, yaw=0.12, roll=0.05, chop=0.07), 'toss2': lambda: knife(9, 0.6, 0.6, foot=0.14, yaw=-0.08, roll=-0.03, chop=0.04), 'lumbar': lambda: knife(10, 0.68, 0.38, full=0.07, foot=0.12, lean=1.25, yaw=0.06, roll=0.02),
+    'outer0': lambda: panel(91, 1.0, 0.63, 0.2, top=0.02, foot=0.006, hem=True, puff=(0.004, 0.009)), 'outer1': lambda: panel(92, 1.0, 0.63, 0.2, top=0.02, foot=0.006, hem=True, puff=(0.004, 0.009), ease=0.014),
+    'arm0': lambda: arm(61, foam=0.0005), 'arm1': lambda: arm(62, foam=0.0005, ease=0.014), 'panel0': lambda: panel(71), 'panel1': lambda: panel(72), 'barrel': lambda: hugging(81, foam=0.0001), 'barrelp': lambda: hugging(82, ribs=0, foam=0.0002), 'dback': lambda: hugging(83, R=0.262, arms=0.0, t=0.03, z0=0.5, z1=0.84, zi=0.5, slope=0.1, tilt=0.06, ribs=0, seg=0.0125, sweep=pi / 2 - 0.02, foam=0.0005),
 }
-SIZE = dict(seat=3400, back=2600, toss=2600, lumbar=2200, armthrow=4400, bench=2600, round=2000, pad=1100, bed=30000)  # triangles
+SIZE = dict(seat=6400, back=5600, toss=4200, lumbar=3600, arm0=3800, arm1=3800, outer=2600, armthrow=4400, bench=5200, nest=4400, pad=2600, panel=3600, barrel=8000, dback=2800, bed=30000)  # triangles
 if __name__ == '__main__':
     for piece in a[1:]: r = PIECES[piece](); r and save(piece, *r, share=next((v for k, v in SIZE.items() if piece.startswith(k)), 0))

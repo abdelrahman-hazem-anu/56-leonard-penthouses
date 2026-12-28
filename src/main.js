@@ -5,10 +5,13 @@ import { makeSky, loadPhotos, loadSky, setDay, DAY, HOURS } from './sky.js'
 import { SunMap, corners } from './sun.js'
 import { loadCity, groundOrder } from './city.js'
 import { makeTower } from './tower.js'
-import { Home, initHomes, blank, loadFar, homeTime, setLamps, farPx } from './home.js'
+import { ships } from './ships.js'
+import { Home, initHomes, blank, loadFar, homeTime, setLamps, farPx, SOLID, solid, rehearse, panorama } from './home.js'
 import { Walk, Trip, EYE, smooth, turn } from './nav.js'
 import { PlanView, crownPicker } from './plan.js'
 import { Post } from './post.js'
+import { REFLECTED, putAway } from './mirror.js'
+import { Pace } from './pace.js'
 import { SCREEN } from './screen.js'
 
 const $ = (q) => document.querySelector(q), canvas = $('#view'), calm = matchMedia('(prefers-reduced-motion: reduce)').matches || /[?&]calm/.test(location.search)
@@ -27,20 +30,22 @@ const S = { view: 'tower', ph: null, space: null, sel: PENTHOUSES[0], hover: nul
 const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, spin = { yaw: 0, pitch: 0 }, orbit = { target: V(0, 0, 222), r: 100, az: -1.95, el: 0.02, vaz: 0, vel: 0, to: null }, zoom = { v: 1, to: 1 }
 const STREET = { x: 36.8, y: 43, z: 1.72, yaw: Math.atan2(-10 - 43, 8 - 36.8), pitch: 0.36 }
 const ORBITS = { tower: () => ({ target: V(0, 0, 220.5), r: phone() ? 118 : 96, az: -1.92, el: 0.015, rMin: 58, rMax: 190, elMin: -0.18, elMax: 0.6 }), area: () => ({ target: V(0, 0, 215), r: phone() ? 1150 : 820, az: 0.78, el: 0.27, rMin: 260, rMax: 3400, elMin: 0.07, elMax: 1.25 }) }
-const ground = []; let city, tower, far = {}, plan, crown, chips = {}, names = [], ready = false, introT = 0, W = 1, H = 1, lastInput = 0, lastMove = 0
+const ground = []; let city, tower, fleet, far = {}, plan, crown, chips = {}, names = [], ready = false, introT = 0, W = 1, H = 1, lastInput = 0, lastMove = 0
 
 // ---------------------------------------------------------------- start
-const prog = { n: 0, of: 21 }, step = (t) => { prog.n++; $('#load b').style.transform = `scaleX(${Math.min(1, prog.n / prog.of)})`; if (t) $('#load-text').textContent = t }
+const prog = { n: 0, of: 18 }, step = (t) => { prog.n++; $('#load b').style.transform = `scaleX(${Math.min(1, prog.n / prog.of)})`; if (t) $('#load-text').textContent = t }
 async function start() {
-  // everything is fetched side by side, and the bar moves with every piece that arrives
-  setDay(address().t ?? 'sunset'); markHour(DAY.now); const homes = initHomes(renderer).then(() => { step(); return Promise.all(PENTHOUSES.map(async (ph) => { far[ph.id] = await loadFar(ph); step() })) })
-  const pieces = Promise.all([loadCity().then((c) => { city = c; step('Raising the tower') }), loadPhotos(renderer, step), homes]); tower = makeTower(PENTHOUSES); await pieces
-  nearRoot.add(tower.shaft, tower.crown); farRoot.add(tower.street, city.group); for (const { id } of PENTHOUSES) { far[id].lift.value = calm ? 1 : 0; tower.crown.add(far[id].group) } names = city.labels.map(([n, x, y, top]) => { const e = document.createElement('span'); e.textContent = n; $('#tags').append(e); return { e, n, p: V(x, y, top) } }); const homeTag = document.createElement('span'); homeTag.className = 'home'; $('#tags').append(homeTag); names.home = homeTag
+  const gaps = []; let then = 0; requestAnimationFrame(function beat(t) { if (then) gaps.push(t - then); then = t; if (!ready && gaps.length < 400) requestAnimationFrame(beat) })
+  // everything is fetched side by side, and the bar moves with every piece that arrives. The graphics chip prepares each piece at once, while the others are still on their way
+  const warm = (...list) => { for (const o of list) renderer.compile(o, cam, scene) } // only starts it: asking whether it is done would hold up the downloads
+  setDay(address().t ?? 'sunset'); markHour(DAY.now); const homes = initHomes(renderer).then(() => { step(); return Promise.all(PENTHOUSES.map(async (ph) => { far[ph.id] = await loadFar(ph); warm(far[ph.id].group); step() })) })
+  let rest; const road = address().h[0] === 'street', pieces = Promise.all([loadCity(warm).then((c) => { city = c; warm(c.group); step('Raising the tower') }), loadPhotos(renderer, step, road).then((f) => (rest = f)), post.load(), homes]); if (road) prog.of += 5; tower = makeTower(PENTHOUSES); fleet = ships(); warm(sky, tower.shaft, tower.crown, tower.street, fleet.group); await pieces; tower.plant(city.trees); rest(treesCame).then(() => (tower.bean.uniforms.uOn.value = 0) /* the bean takes a new look at the street */)
+  nearRoot.add(tower.shaft, tower.crown); farRoot.add(tower.street, city.group, fleet.group); for (const { id } of PENTHOUSES) { far[id].lift.value = calm ? 1 : 0; tower.crown.add(far[id].group) } names = city.labels.map(([n, x, y, top]) => { const e = document.createElement('span'); e.textContent = n; $('#tags').append(e); return { e, n, p: V(x, y, top) } }); const homeTag = document.createElement('span'); homeTag.className = 'home'; $('#tags').append(homeTag); names.home = homeTag
   await document.fonts.load('800 100px "Archivo Variable"').catch(() => {}); drawName(); step('Turning on the lights')
   setOrbit(ORBITS.tower(), true); farRoot.traverse((o) => ['zebra', 'pave', 'roads', 'land', 'water', 'sky'].includes(o.name) && ground.push(o)); groundOrder(ground, true); for (const r of [farRoot, nearRoot]) r.updateMatrixWorld(true)
-  await renderer.compileAsync(scene, cam); setHour(DAY.now); ready = true; introT = 0; move(0, 0); draw(0); await tick() /* the first picture takes the longest, so it is drawn behind the curtain */; step(); $('#load').classList.add('off'); document.body.classList.add('ready')
+  practice = lessons(); practice.next(); await renderer.compileAsync(scene, cam); setHour(DAY.now); ready = true; introT = 0; move(0, 0); draw(0); await tick() /* the first picture takes the longest, so it is drawn behind the curtain */; learn(500); step(); $('#load').classList.add('off'); document.body.classList.add('ready')
   if (wish) { unhint(); title('', ''); mark(); wish() } else if (!follow()) { title('', ''); mark() } if (early) changeHour(early); addEventListener('hashchange', follow)
-  requestAnimationFrame(frame)
+  pace.know(gaps); requestAnimationFrame(frame)
 }
 
 // whoever clicks before the city is there is taken along as soon as it is
@@ -76,7 +81,7 @@ function mark() {
   const inHome = !!S.ph && (S.view === 'inside' || S.view === 'balcony'); document.body.classList.toggle('home', inHome); document.querySelectorAll('#views button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === S.view))
   plan.mark(inHome ? S.space : null); if (!inHome) plan.hide(); document.querySelectorAll('#rooms button').forEach((b) => (b.dataset.id === S.space && inHome ? b.setAttribute('aria-current', 'location') : b.removeAttribute('aria-current')))
   const on = $('#rooms [aria-current]'); if (on && phone()) on.scrollIntoView({ block: 'nearest', inline: 'center', behavior: calm ? 'auto' : 'smooth' })
-  const at = [inHome ? S.ph.id : S.view === 'tower' ? '' : S.fly ? S.sel.id : S.view, inHome && S.space, DAY.now !== 'sunset' && DAY.now].filter(Boolean).join('/'); history.replaceState(null, '', at ? '#' + at : location.pathname + location.search)
+  const to = S.fly && S.sel !== S.ph && S.sel /* on the way to another home */, at = [to ? to.id : inHome ? S.ph.id : S.view === 'tower' ? '' : S.view, inHome && !to && S.space, DAY.now !== 'sunset' && DAY.now].filter(Boolean).join('/'); history.replaceState(null, '', at ? '#' + at : location.pathname + location.search)
 }
 // ---------------------------------------------------------------- the time of day
 let hourTurn = 0, seen = null, early = null
@@ -92,14 +97,17 @@ async function changeHour(t) {
 }
 // the shadows of the city are drawn once: with every home in its place, also the one we may be standing in
 function cityShadows() {
-  const at = S.ph, off = at && !far[at.id].group.visible; if (off) showFar(at, true); if (S.home) S.home.group.visible = false
-  try { return [new SunMap(2048, 4096).take(renderer, scene, corners(-75, -75, 0, 75, 75, 262), 700), new SunMap(4096, 4096).take(renderer, scene, corners(-1700, -1700, 0, 1700, 1700, 60), 900)] } finally { if (off) showFar(at, false); if (S.home) S.home.group.visible = true }
+  const at = S.ph, off = at && !far[at.id].group.visible, { tree } = tower, stood = tree.visible; if (off) showFar(at, true); if (S.home) S.home.group.visible = false; tree.visible = true /* from high up others are drawn in their place, but the shadows are theirs */
+  try { return [new SunMap(2048, 4096).take(renderer, scene, corners(-75, -75, 0, 75, 75, 262), 700), new SunMap(4096, 4096).take(renderer, scene, corners(-1700, -1700, 0, 1700, 1700, 60), 900)] } finally { tree.visible = stood; if (off) showFar(at, false); if (S.home) S.home.group.visible = true }
 }
+function shade() { seen ??= cityShadows(); const u = DAY.u; u.uSunNear.value = seen[0].map; u.uSunNearM.value.copy(seen[0].matrix); u.uSunFar.value = seen[1].map; u.uSunFarM.value.copy(seen[1].matrix) }
+// the pictures of the trees have come: if the shadows were drawn without them, they are drawn again
+function treesCame() { if (!seen) return; for (const m of seen) m.dispose(); seen = DAY.u.uSunNear.value = DAY.u.uSunFar.value = null; if (DAY.u.uSunOn.value) { shade(); post.fresh = true } }
 // everything is at hand: switch the whole scene over
 function setHour(t) {
   setDay(t); setLamps(); tower.light(); for (const f of Object.values(far)) f.apply(t); S.home?.apply(t); post.name.uniforms.gain.value = t === 'morning' ? 2.4 : 1.7
-  if (DAY.u.uSunOn.value) { seen ??= cityShadows(); const u = DAY.u; u.uSunNear.value = seen[0].map; u.uSunNearM.value.copy(seen[0].matrix); u.uSunFar.value = seen[1].map; u.uSunFarM.value.copy(seen[1].matrix); if (S.home?.state === 'ready') S.home.shadow(renderer, scene) }
-  tower.bean.uniforms.uOn.value = 0; SCREEN.uSSR.value = 0; post.still = 0; probe()
+  if (DAY.u.uSunOn.value) { shade(); if (S.home?.state === 'ready') S.home.shadow(renderer, scene) }
+  tower.bean.uniforms.uOn.value = 0; SCREEN.uSSR.value = 0; post.fresh = true; probe()
 }
 document.querySelectorAll('#hours button').forEach((b) => (b.onclick = () => changeHour(b.dataset.hour)))
 let hintT; function hint(t, ms = 5200) { const h = $('#hint'); h.textContent = t; h.classList.add('on'); clearTimeout(hintT); hintT = setTimeout(unhint, ms) } function unhint() { $('#hint').classList.remove('on') } const unretry = () => $('#hint').textContent.endsWith('Try again.') && unhint()
@@ -114,8 +122,8 @@ const lookAt = (from, t) => { const dx = t[0] - from[0], dy = t[1] - from[1], dz
 const orbitPos = (o) => [o.target.x + Math.cos(o.az) * Math.cos(o.el) * o.r, -o.target.z + Math.sin(o.az) * Math.cos(o.el) * o.r, o.target.y + Math.sin(o.el) * o.r]
 function setOrbit(o, jump) { Object.assign(orbit, o, { vaz: 0, vel: 0 }); orbit.rTo = o.r; if (jump) { const p = orbitPos(orbit); [pose.x, pose.y, pose.z] = p; Object.assign(pose, lookAt(p, [orbit.target.x, -orbit.target.z, orbit.target.y])) } }
 function travel(points, opt, then, drop) {
-  const d = S.drop; S.drop = drop; d?.(); zoom.to = 1; spin.yaw = spin.pitch = 0; S.hurry = 1
-  if (calm) { fade(() => { const e = points.at(-1), a = typeof opt.aim === 'function' ? opt.aim(e, 1) : opt.aim; Object.assign(pose, { x: e[0], y: e[1], z: e[2] }, a); S.trip = null; then?.() }); return }
+  const d = S.drop; S.drop = drop; d?.(); zoom.to = 1; spin.yaw = spin.pitch = 0; S.hurry = 1; const mine = (S.latest = {})
+  if (calm || opt.cut) { fade(() => { if (S.latest !== mine) return /* a newer trip has begun meanwhile */; const e = points.at(-1), a = typeof opt.aim === 'function' ? opt.aim(e, 1) : opt.aim; Object.assign(pose, { x: e[0], y: e[1], z: e[2] }, a); S.trip = null; then?.() }); return }
   S.trip = new Trip(points, { from: cur(), ...opt }); S.after = then
 }
 let fading = null; function fade(mid) { fading = { t: 0, mid } }
@@ -129,14 +137,24 @@ function wayOut(clearance = 16) {
 }
 // around the building without cutting through it
 function around(a, b) { const out = [], A = Math.atan2(a[1], a[0]), B = Math.atan2(b[1], b[0]), d = turn(A, B), n = Math.ceil(Math.abs(d) / 0.6), R = Math.max(34, (Math.hypot(a[0], a[1]) + Math.hypot(b[0], b[1])) / 2); for (let i = 1; i < n; i++) { const k = i / n, q = A + d * k; out.push([Math.cos(q) * R, Math.sin(q) * R, a[2] + (b[2] - a[2]) * k]) } return out }
+// from far away into a home: up over the towers, then straight down to the building. Checked against the city's records: without the climb the way can pass through One World Trade Center
+function over(a, h) {
+  const off = Math.hypot(a[0], a[1]), pts = []; if (off <= 240) return pts
+  const at = (r, z) => pts.push([(a[0] / off) * r, (a[1] / off) * r, z]), high = 565, z = Math.max(high, a[2] * 0.6)
+  if (a[2] < high && off > 250) at(off, high) // straight up first
+  if (off > 550) at(500, z) // keeps the height until close: the trip rounds its corners, a long way down would begin too early
+  if (off > 310) at(250, z)
+  at(110, h[2] + 50); return pts
+}
 const flightSpeed = (path, ph) => { const inPlate = (p) => p[0] > ph.plate[0] - 4 && p[0] < ph.plate[2] + 4 && p[1] > ph.plate[1] - 4 && p[1] < ph.plate[3] + 4 && Math.abs(p[2] - ph.z - 3) < 5; return (T) => (s) => (inPlate(T.point(s)) ? 4.2 : 90) }
 
 async function pick(ph) { select(ph); if (S.view === 'inside' || S.view === 'balcony') enter(ph); else { setHover(ph); if (S.view !== 'tower') hint('Choose Step inside, or a room on the plan') } }
 async function goSpace(id, at) { if (S.ph !== S.sel || !indoors()) return enter(S.sel, id); const same = S.space === id && at && S.walk.clear(...at) > 0.3; if (same) walkTo(at[0], at[1]); else toSpot(id) }
 function toSpot(id) { const s = S.walk.spot(id); probe(id); walkTo(s.x, s.y, { yaw: s.yaw, pitch: s.pitch }, id) } // what the room mirrors is taken before one gets there
+// no way on foot to a room that was asked for: the picture fades over to it
 function walkTo(x, y, aim, id) {
-  const p = S.walk.path(pose.x, pose.y, x, y); if (!p) return; S.fly = false; const sp = byIdSpace(id) ?? S.walk.space(x, y); S.view = sp?.type === 'terrace' ? 'balcony' : 'inside'; S.space = sp?.id; describe(sp); mark()
-  const z = S.ph.z + EYE, L = p.reduce((s, q, k) => s + (k ? Math.hypot(q[0] - p[k - 1][0], q[1] - p[k - 1][1]) : 0), 0), end = aim ?? (L > 0.6 ? { yaw: Math.atan2(y - p.at(-2)[1], x - p.at(-2)[0]), pitch: -0.05 } : cur()); travel(p.map((q) => [q[0], q[1], z]), { aim: end, vmax: Math.min(8, 3.2 + L * 0.17), slow: 1, accel: 1.15, free: (a, b) => S.walk.open(a, b) }, () => probe())
+  const way = S.walk.path(pose.x, pose.y, x, y), p = way ?? (id ? [[pose.x, pose.y], [x, y]] : null); if (!p) return; S.fly = false; const sp = byIdSpace(id) ?? S.walk.space(x, y); S.view = sp?.type === 'terrace' ? 'balcony' : 'inside'; S.space = sp?.id; describe(sp); mark()
+  const z = S.ph.z + EYE, L = p.reduce((s, q, k) => s + (k ? Math.hypot(q[0] - p[k - 1][0], q[1] - p[k - 1][1]) : 0), 0), end = aim ?? (L > 0.6 ? { yaw: Math.atan2(y - p.at(-2)[1], x - p.at(-2)[0]), pitch: -0.05 } : cur()); travel(p.map((q) => [q[0], q[1], z]), { aim: end, cut: !way, vmax: Math.min(8, 3.2 + L * 0.17), slow: 1, accel: 1.15, free: (a, b) => S.walk.open(a, b) }, () => probe())
 }
 const onStreet = (x, y) => (x > 21 && x < 43.4 && y > -150 && y < 160) || (y > 19 && y < 35 && x > -60 && x < 150) || (x > 21 && x < 46 && y > 33 && y < 43)
 const roadClear = (a, b) => { for (let i = 0; i <= 40; i++) if (!onStreet(a[0] + ((b[0] - a[0]) * i) / 40, a[1] + ((b[1] - a[1]) * i) / 40)) return false; return true }
@@ -152,29 +170,41 @@ async function enter(ph, id) {
   const wasIn = indoors(), out = wasIn ? wayOut() : [here()], old = S.home
   // start flying straight away and let the rooms load on the way
   const t = ph.terraces.reduce((a, b) => (b.door.room === 'great' || !a ? b : a), null), side = t.door.side, a = { S: -Math.PI / 2, N: Math.PI / 2, E: 0, W: Math.PI }[side], P = ph.plate, at = t.door.at, o = { S: [at, P[1]], N: [at, P[3]], W: [P[0], at], E: [P[2], at] }[side], u = [Math.cos(a), Math.sin(a)], z = ph.z + EYE
-  const hold = [o[0] + u[0] * 26, o[1] + u[1] * 26, z + 5], outside = out.at(-1), route = [...out, ...around(outside, hold), hold]; S.view = 'inside'; S.space = null; S.fly = true; title(`Penthouse ${ph.id.slice(2)}`, ph.line); mark(); setHover(null)
+  const hold = [o[0] + u[0] * 26, o[1] + u[1] * 26, z + 5], outside = out.at(-1), off = Math.hypot(outside[0], outside[1]), via = over(outside, hold), route = [...out, ...via, ...around(via.at(-1) ?? outside, hold), hold]; S.view = 'inside'; S.space = null; S.fly = true; title(`Penthouse ${ph.id.slice(2)}`, ph.line); mark(); setHover(null)
   const home = old?.ph === ph ? old : new Home(ph); let landed = false, dressed; if (home.state !== 'ready') fill(0); const lp = home.load((k) => turnNo === entering && fill(k), () => { dressed = prepare(home, mine) })
-  const far0 = S.ph; let speed; const T = new Trip(route, { from: cur(), aim: (p) => lookAt(p, [o[0] - u[0] * 4, o[1] - u[1] * 4, z]) }); if (wasIn) speed = flightSpeed(route, far0)(T)
-  const arrived = new Promise((r) => travel(route, { aim: (p) => lookAt(p, [o[0] - u[0] * 4, o[1] - u[1] * 4, z]), vmax: speed ?? 90, look: 6, accel: 1.4, slow: 1.3, v0: 3 }, () => { landed = true; r() }, () => { mine.lost = !landed; r() })) // also settles when another trip replaces this one: then landed stays false
+  const hold0 = via.length > 0 /* over the towers the eye stays on the building, not on the way ahead: it would look up into the sky */; const far0 = S.ph; let speed; const T = new Trip(route, { from: cur(), aim: (p) => lookAt(p, [o[0] - u[0] * 4, o[1] - u[1] * 4, z]) }); if (wasIn) speed = flightSpeed(route, far0)(T)
+  const arrived = new Promise((r) => travel(route, { aim: (p) => lookAt(p, [o[0] - u[0] * 4, o[1] - u[1] * 4, z]), look: 6, v0: 3, hold: hold0, ...(via.length ? { vmax: Math.max(90, off * 0.6), accel: 2.6, slow: 2.6 } : { vmax: speed ?? 90, accel: 1.4, slow: 1.3 }) }, () => { landed = true; r() }, () => { mine.lost = !landed; r() })) // also settles when another trip replaces this one: then landed stays false
   try { await lp } catch (e) { console.error(e); if (turnNo === entering) { go('tower'); hint(`Penthouse ${ph.id.slice(2)} did not load. Try again.`) } return }
   if (turnNo !== entering) { if (home !== S.home) home.dispose(); return }
   if (!landed) await arrived; await dressed
   try { while (turnNo === entering && home.time !== DAY.now) { const t = DAY.now; await home.fetchLight(t); if (t === DAY.now) home.apply(t) } } catch (e) { console.error(e); landed = false; if (turnNo === entering) { go('tower'); hint(`Penthouse ${ph.id.slice(2)} did not load. Try again.`) } }
   if (turnNo !== entering || !landed) { if (home !== S.home) home.dispose(); if (turnNo === entering) { coming = null; if (S.ph) select(S.ph) } return }
   if (old && old !== home) { showFar(old.ph, true); old.dispose() }
-  S.ph = ph; S.home = home; S.walk = home.walk ??= new Walk(ph, home.grid, city.labels); if (!home.group.parent) nearRoot.add(home.group); home.group.updateMatrixWorld(true); showFar(ph, false); if (DAY.u.uSunOn.value) home.shadow(renderer, scene)
+  S.ph = ph; S.home = home; S.walk = home.walk ??= new Walk(ph, home.grid, city.labels); if (!home.group.parent) nearRoot.add(home.group); home.group.updateMatrixWorld(true); showFar(ph, false); if (DAY.u.uSunOn.value && !home.shaded) home.shadow(renderer, scene)
   id = mine.id; if (coming === mine) coming = null
-  const goal = id && byIdSpace(id) ? id : 'great', spot = S.walk.spot(goal); probe(goal); probe(t.id); for (let i = 0; i < 4 || S.want.size; i++) { await tick(); if (turnNo !== entering) return } /* the mirror pictures keep the graphics chip busy, so they are taken before the next flight */ fill(null)
+  const goal = id && byIdSpace(id) ? id : 'great', spot = S.walk.spot(goal); probe(goal); probe(t.id); do { await tick(); if (turnNo !== entering) return } while (S.want.size) /* mostly they are there already, see steps */ fill(null)
   const [od, idr] = S.walk.door(t), p = S.walk.path(idr[0], idr[1], spot.x, spot.y) ?? [[spot.x, spot.y]], sp = byIdSpace(goal); S.space = goal; S.view = sp.type === 'terrace' ? 'balcony' : 'inside'
   travel([here(), [o[0] + u[0] * 8, o[1] + u[1] * 8, z + 1.6], [od[0], od[1], z], ...p.map((q) => [q[0], q[1], z])], { aim: { yaw: spot.yaw, pitch: spot.pitch }, vmax: 12, accel: 1.4, slow: 0.62, v0: 2.4 }, () => { S.fly = false; probe(); if (once('hint')) hint(phone() ? 'Drag to look around. Tap the floor to walk.' : 'Drag to look around. Click the floor or use the arrow keys to walk.') })
   describe(sp); mark()
 }
 // shaders and pictures of a new home are prepared a few steps per frame, see Home.prepare
 let coat = null; const tick = () => new Promise(requestAnimationFrame), prepare = (home, trip) => new Promise((done) => { coat?.done(); coat = { trip, done, steps: steps(home, trip) } })
-function* steps(home, trip) { const { ph } = home, w = (home.walk ??= new Walk(ph, home.grid, city.labels)); yield 0; yield* w.look([...ph.rooms, ...ph.terraces].some((r) => r.id === trip.id) ? trip.id : 'great'); yield* home.prepare(scene, cam) }
+function* steps(home, trip) { const { ph } = home, w = (home.walk ??= new Walk(ph, home.grid, city.labels)); yield 0; yield* w.look([...ph.rooms, ...ph.terraces].some((r) => r.id === trip.id) ? trip.id : 'great'); yield* home.prepare(cam)
+  // its shadows, and what the first two rooms mirror. For each step the home stands in the tower for a moment, in place of the rough one that is seen from outside
+  const { ph: { terraces } } = home, first = () => [[...ph.rooms, ...terraces].some((r) => r.id === trip.id) ? trip.id : 'great', terraces.reduce((a, b) => (b.door.room === 'great' || !a ? b : a), null).id], staged = (f) => { if (home.group.parent) return f(); nearRoot.add(home.group); home.group.updateMatrixWorld(true); showFar(ph, false); try { return f() } finally { nearRoot.remove(home.group); showFar(ph, true) } }
+  if (DAY.u.uSunOn.value) { staged(() => shoot(() => home.shadow(renderer, scene))); yield 6 } taking = null; for (const i of [0, 1]) { const shots = home.capture(scene, first()[i]); let s; while (!(s = staged(() => shoot(() => shots.next()))).done) yield s.value }
+}
+// What only the homes need, used once before the first flight, while the tower stands still: see rehearse. The last lesson is a panorama, which also shows the street and everything else that cannot be seen from up here
+let practice = null, learned = 0
+function* lessons() { yield* rehearse(cam); const shots = panorama(scene, V(0, 0, 236)); let s; while (!(s = shoot(() => shots.next())).done) yield s.value; s.value.dispose() }
+// for: milliseconds that it may take in one go; without it, one lesson and then a pause
+function learn(most) {
+  const t = performance.now(), rt = renderer.getRenderTarget(); cam.layers.enable(0); cam.layers.enable(1); post.open() /* where the real things are drawn too: for another kind of picture the driver would translate again */
+  try { do { const r = practice.next(); if (r.done) practice = null; else if (r.value === Infinity) return; else learned = performance.now(); if (most) gl.getError() /* waits until the driver is done with it */ } while (most && practice && performance.now() - t < most) } catch (e) { console.error(e); practice = null } finally { renderer.setRenderTarget(rt) }
+}
 function dress() {
   if (gl.isContextLost()) return // it goes on as soon as the graphics chip is back
-  const c = coat, t = performance.now(), most = S.trip ? 8 : 16; let r = { done: true }, given = 0; cam.layers.enable(0); cam.layers.enable(1)
+  const c = coat, t = performance.now(), most = S.trip ? 6 : 10 /* milliseconds */; let r = { done: true }, given = 0; cam.layers.enable(0); cam.layers.enable(1)
   const live = () => c.trip.turnNo === entering; try { while (live() && !(r = c.steps.next()).done && (given += r.value) + performance.now() - t < most); } catch (e) { console.error(e); r = { done: true } }
   if (r.done || !live()) { coat = null; c.done() }
 }
@@ -198,7 +228,7 @@ function go(view) {
   mark()
 }
 function probe(id) { if (S.home) S.want.add(id ?? S.space) }
-function bean() { const t = tower.bean.uniforms; if (t.uOn.value) return; t.uEnv.value = null; const rt = bean.rt ??= new THREE.WebGLCubeRenderTarget(384, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), c = new THREE.CubeCamera(0.5, 4000, rt); c.position.set(20, 3, -20); const ssr = SCREEN.uSSR.value; SCREEN.uSSR.value = 0; renderer.setRenderTarget(null); depth(0, 1); groundOrder(ground, false); c.update(renderer, scene); groundOrder(ground, true); SCREEN.uSSR.value = ssr; t.uEnv.value = rt.texture; t.uOn.value = 1 }
+function bean() { const t = tower.bean.uniforms; if (t.uOn.value) return; t.uEnv.value = null; const rt = bean.rt ??= new THREE.WebGLCubeRenderTarget(384, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), c = new THREE.CubeCamera(0.5, 4000, rt); c.position.set(20, 3, -20); const ssr = SCREEN.uSSR.value; SCREEN.uSSR.value = 0; renderer.setRenderTarget(null); depth(0, 1); groundOrder(ground, false); { const { things, tree } = tower, { crown } = city, was = [things, tree, crown].map((o) => o.visible); things.visible = crown.visible = false; tree.visible = true; /* the trees as one sees them from the street. What stands close to this place would look like a giant in the glass of the tower */ c.update(renderer, scene); [things, tree, crown].forEach((o, i) => (o.visible = was[i])) } groundOrder(ground, true); SCREEN.uSSR.value = ssr; t.uEnv.value = rt.texture; t.uOn.value = 1 }
 
 // ---------------------------------------------------------------- hands
 const ptr = new Map(); let down = null, pinch = 0; const ray = new THREE.Raycaster(), box = new THREE.Box3(), hitP = new THREE.Vector3()
@@ -219,29 +249,27 @@ canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel
 function zoomBy(f) { if (isOrbit()) orbit.rTo = Math.max(orbit.rMin, Math.min(orbit.rMax, orbit.rTo * f)); else zoom.to = Math.max(0.42, Math.min(1.12, zoom.to * f)); lastInput = performance.now() }
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (ready && !S.trip) zoomBy(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * 0.0016)) }, { passive: false })
 const keys = new Set(), since = {}, KEY = { ArrowUp: 'f', KeyW: 'f', ArrowDown: 'b', KeyS: 'b', ArrowLeft: 'l', ArrowRight: 'r', KeyA: 'sl', KeyD: 'sr', KeyQ: 'l', KeyE: 'r' }
-addEventListener('keydown', (e) => { if (!ready || $('#about').open) return; const k = KEY[e.code]; if (k && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!e.repeat) since[k] = performance.now(); keys.add(k); e.preventDefault() } if ((e.key === '+' || e.key === '=') && !e.ctrlKey) zoomBy(0.85); if (e.key === '-' && !e.ctrlKey) zoomBy(1.18) }); addEventListener('keyup', (e) => { const k = KEY[e.code], t = since[k]; if (k) setTimeout(() => since[k] === t && keys.delete(k), Math.max(0, 140 - performance.now() + t)) }); // a quick tap still takes a step
+addEventListener('keydown', (e) => { if (!ready || $('#about').open) return; const k = KEY[e.code]; if (k && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!e.repeat) since[k] = performance.now(); keys.add(k); lastInput = performance.now(); e.preventDefault() } if ((e.key === '+' || e.key === '=') && !e.ctrlKey) zoomBy(0.85); if (e.key === '-' && !e.ctrlKey) zoomBy(1.18) }); addEventListener('keyup', (e) => { const k = KEY[e.code], t = since[k]; if (k) setTimeout(() => since[k] === t && keys.delete(k), Math.max(0, 140 - performance.now() + t)) }); // a quick tap still takes a step
  addEventListener('blur', () => keys.clear())
 
 // ---------------------------------------------------------------- drawing
 // After sleep, or when memory runs short, a browser may throw away all that was drawn. What is drawn only once, reflections and the shadows of the sun, then has to be drawn again.
-canvas.addEventListener('webglcontextlost', () => hint('One moment, the picture is coming back', 6e5)); canvas.addEventListener('webglcontextrestored', () => { unhint(); blank(); seen = null; if (ready) setHour(DAY.now) })
-const dpr = () => Math.min(devicePixelRatio || 1, 1.5); let scale = 0.85, slow = 0, fast = 0
+canvas.addEventListener('webglcontextlost', () => { practice = null; hint('One moment, the picture is coming back', 6e5) }); canvas.addEventListener('webglcontextrestored', () => { unhint(); pace.reset(); blank(); seen = null; practice = lessons(); if (ready) setHour(DAY.now) })
+const dpr = () => Math.min(devicePixelRatio || 1, 1.5), pace = new Pace(gl)
 function resize() { const b = $('#stage').getBoundingClientRect(); W = Math.max(2, Math.round(b.width)); H = Math.max(2, Math.round(b.height)); applySize(); if (post.name.uniforms.t.value && post.two !== innerWidth < innerHeight * 0.85) drawName() }
-function applySize() { const d = dpr(), r = d * scale, w = Math.round(W * d), h = Math.round(H * d); if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false); post.size(Math.round(W * r), Math.round(H * r)); cam.aspect = W / H }
+function applySize() { const d = dpr(), r = d * pace.scale, w = Math.round(W * d), h = Math.round(H * d); if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false); post.size(Math.round(W * r), Math.round(H * r)); cam.aspect = W / H }
 const depth = (a, b) => gl.depthRange(a, b)
 function lens(near, farD) { cam.near = near; cam.far = farD; cam.updateProjectionMatrix(); const [x, y] = post.jitter, e = cam.projectionMatrix.elements; e[8] += (2 * x) / post.w; e[9] += (2 * y) / post.h; cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert() }
 function angle() { const a = W / H, base = S.view === 'tower' ? 33 : S.view === 'area' ? 40 : S.view === 'street' ? 62 : 56, hf = S.view === 'tower' ? 30 : S.view === 'area' ? 40 : 58; const v = a < 1.15 ? Math.min(88, Math.max(base, (2 * Math.atan(Math.tan((hf * Math.PI) / 360) / a) * 180) / Math.PI)) : base; lens.fov = (lens.fov ?? v) + (v - (lens.fov ?? v)) * lens.k; if (Math.abs(v - lens.fov) < 0.05) lens.fov = v /* it has to arrive one day: only a picture at rest gets its full quality */; cam.fov = lens.fov * zoom.v }
-const dir = new THREE.Vector3(), pt = new THREE.Vector3(); let last = 0, time = 0, idleSkip = 0
+const dir = new THREE.Vector3(), pt = new THREE.Vector3(); let last = 0, time = 0, beat = 0.016 /* seconds since the last frame */, spare = 0, held = 0 /* when something moved last, apart from the area view turning by itself */
 function frame(now) {
-  requestAnimationFrame(frame); const raw = Math.min(0.25, (now - last) / 1000); last = now; if (document.hidden) return; const dt = Math.min(0.05, raw); time += dt; introT += dt
+  requestAnimationFrame(frame); if (pace.skip(now, lastInput > last)) return; const raw = Math.min(0.25, (now - last) / 1000); last = now; if (document.hidden) return; const dt = Math.min(0.05, raw); time += dt; introT += dt
   const moving = move(dt, now); if (moving || coat) lastMove = now
-  // when nothing moves, half the frames are enough for traffic and fire
-  if (now - lastMove > 900 && introT > 5 && idleSkip++ % 2) return
-  tune(raw); draw(now)
+  if (now - lastMove > 12e4 && spare++ % 2) return // nobody has touched anything for two minutes: half the frames are enough for traffic and fire, and save power
+  if (pace.step(raw * 1000, coat || introT < 1 || now - Math.max(learned, taken) < 250 /* something else was prepared a moment ago */, now - held > 500)) applySize(); beat = dt; pace.start(); draw(now); pace.stop()
 }
-let stalls = 0; function tune(raw) { if (introT < 1 || coat) return; if (raw <= 0.2) stalls = 0; else if (++stalls < 6) return /* one long frame is a hiccup, six in a row are a weak computer */; if (raw > 0.03) { slow += stalls ? 4 : 1; fast = 0 } else if (raw < 0.0185) { fast++; slow = Math.max(0, slow - 1) } if (slow > 24 && scale > 0.5) { scale = Math.max(0.5, scale * 0.86); slow = 0; fast = 0; applySize() } else if (fast > 420 && scale < 1 && performance.now() - lastMove > 1500) { scale = Math.min(1, scale * 1.1); fast = 0; applySize() } }
 function move(dt, now) {
-  let busy = introT < 5 || ptr.size > 0 || now - lastInput < 1500; zoom.v += (zoom.to - zoom.v) * (1 - Math.exp(-dt * 9)); if (Math.abs(zoom.to - zoom.v) < 2e-4) zoom.v = zoom.to; lens.k = 1 - Math.exp(-dt * 2.8)
+  let busy = introT < 5 || ptr.size > 0 || now - lastInput < 1500, drift = false; zoom.v += (zoom.to - zoom.v) * (1 - Math.exp(-dt * 9)); if (Math.abs(zoom.to - zoom.v) < 2e-4) zoom.v = zoom.to; lens.k = 1 - Math.exp(-dt * 2.8)
   if (fading) { fading.t += dt / 0.22; if (fading.t >= 1 && fading.mid) { fading.mid(); if (S.view !== 'tower') nameOver.a = 0; fading.mid = null } post.out.uniforms.fade.value = fading.t < 1 ? fading.t : Math.max(0, 2 - fading.t); if (fading.t >= 2) fading = null; busy = true }
   const old = post.out.uniforms.old; if (old.value > 0) { old.value = Math.max(0, old.value - dt / (calm ? 0.3 : 1.3)); busy = true }
   if (S.trip) {
@@ -250,7 +278,7 @@ function move(dt, now) {
   } else if (isOrbit()) {
     if (keys.size) { orbit.az += ((keys.has('l') ? -1 : 0) + (keys.has('r') ? 1 : 0)) * dt * 0.7; orbit.el += ((keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0)) * dt * 0.4; busy = true; lastInput = now }
     if (!ptr.size) { orbit.az += orbit.vaz; orbit.el += orbit.vel; const f = Math.exp(-dt * 4.2); orbit.vaz *= f; orbit.vel *= f } orbit.el = Math.max(orbit.elMin, Math.min(orbit.elMax, orbit.el)); orbit.r += (orbit.rTo - orbit.r) * (1 - Math.exp(-dt * 6))
-    if (S.view === 'area' && !calm && now - lastInput > 3500) { orbit.az += dt * 0.022; busy = true }
+    if (S.view === 'area' && !calm && now - lastInput > 3500) { orbit.az += dt * 0.022; drift = true }
     const intro = S.view === 'tower' && !calm ? 1 - smooth(introT / 4.2) : 0, o = intro ? { ...orbit, target: orbit.target, r: orbit.r * (1 + intro * 0.35), az: orbit.az - intro * 0.45, el: orbit.el - intro * 0.1 } : orbit, p = orbitPos(o);[pose.x, pose.y, pose.z] = p; Object.assign(pose, lookAt(p, [orbit.target.x, -orbit.target.z, orbit.target.y])); if (Math.abs(orbit.rTo - orbit.r) > 0.1) busy = true
   } else {
     if (!ptr.size && (Math.abs(spin.yaw) > 1e-5 || Math.abs(spin.pitch) > 1e-5)) { pose.yaw += spin.yaw; pose.pitch += spin.pitch; const f = Math.exp(-dt * 7); spin.yaw *= f; spin.pitch *= f; busy = true } pose.pitch = Math.max(-1.35, Math.min(1.4, pose.pitch))
@@ -262,32 +290,55 @@ function move(dt, now) {
   }
   if (S.view === 'street' && !S.trip && !fading) bean() // does nothing while its picture is up to date
   if (ready) for (const [i, ph] of PENTHOUSES.entries()) { const f = far[ph.id]; if (!f) continue; const hot = S.view === 'tower' && S.hover ? (S.hover === ph ? 1.85 : 0.5) : 1, on = calm ? 1 : smooth((introT - 0.5 - i * 0.2) / 0.55); f.lift.value += (hot * on - f.lift.value) * (1 - Math.exp(-dt * 9)) }
-  return busy
+  if (busy) held = now; return busy || drift
 }
 function draw(now) {
   cam.position.set(pose.x, pose.z, -pose.y); dir.set(Math.cos(pose.yaw) * Math.cos(pose.pitch), Math.sin(pose.pitch), -Math.sin(pose.yaw) * Math.cos(pose.pitch)); cam.lookAt(pt.copy(cam.position).add(dir)); cam.updateMatrixWorld()
-  homeTime.value = time; tower.tick(calm ? 17 : time); city.tick(time, post.h / 900); farPx.value = (2 * Math.tan((cam.fov * Math.PI) / 360)) / post.h; angle(); sky.material.uniforms.uTime.value = time
-  if (S.home?.state === 'ready' && S.home.probes.length) { const w = [...S.want].find((q) => S.home.probes.includes(q)); if (w) { capture(w); S.want.delete(w) } else { S.want.clear(); if (now - lastMove > 500 && !S.fly) capture(S.home.probes[0]) } } else S.want.clear()
-  const high = pose.z > 105 && Math.hypot(pose.x, pose.y) < 175; post.begin(); depth(0, 1); if (coat) dress() /* wiped away at once */; renderer.clear(); scene.matrixWorldAutoUpdate = true
+  homeTime.value = time; tower.tick(calm ? 17 : time, cam.position.y); farPx.value = (2 * Math.tan((cam.fov * Math.PI) / 360)) / post.h; city.tick(time, post.h / 900, cam.position.y, 1 / farPx.value); if (fleet.group.visible = cam.position.y > 14) fleet.tick(time); angle(); city.look(cam.position, farPx.value); sky.material.uniforms.uTime.value = time
+  if (!coat) photograph(now) // never two panoramas at a time: they are taken with the same six pictures
+  const high = pose.z > 105 && Math.hypot(pose.x, pose.y) < 175; if (reflected.at && now - reflected.at > 20000) { reflected.at = 0; putAway() } const ty = Math.tan((cam.fov * Math.PI) / 360), sees = S.home?.sight && S.home.group.visible ? S.home : null; post.begin(); scene.matrixWorldAutoUpdate = true; const glass = high ? reflected(now) : null; sees?.look(pose, ty * cam.aspect, ty); sees?.detail(cam.position, (3.2 * ty) / canvas.height /* a point and a half of the screen: the frames are drawn smaller than it */); post.open(); depth(0, 1); if (coat) dress(); else if (practice && !taking && ready && now - lastMove > 600 && performance.now() - learned > 130) learn() /* both are wiped away at once */; renderer.clear()
   if (high) {
-    // near things first, so everything they cover is skipped when the city is drawn
-    lens(0.06, 900); farRoot.visible = false; nearRoot.visible = true; cam.layers.set(0); depth(0, 0.5); renderer.render(scene, cam); scene.matrixWorldAutoUpdate = false
-    lens(3, 60000); farRoot.visible = true; nearRoot.visible = false; depth(0.5, 1); renderer.render(scene, cam); nameOver()
-    lens(0.06, 900); farRoot.visible = false; nearRoot.visible = true; cam.layers.set(1); depth(0, 0.5); post.last(); renderer.render(scene, cam); farRoot.visible = true; depth(0, 1)
-  } else { post.last(); lens(pose.z < 90 ? 0.3 : 3, 60000); farRoot.visible = nearRoot.visible = true; cam.layers.enable(0); cam.layers.enable(1); renderer.render(scene, cam) }
-  develop(S.view); post.settle(pose.x + pose.y * 3.1 + pose.z * 7.7 + pose.yaw * 91 + pose.pitch * 173 + cam.fov * 13 + W * 0.01, S.view === 'street' ? 0.2 : S.view === 'inside' || S.view === 'balcony' ? 0.02 : 0.07 /* the least that a new frame counts at rest: little where nothing moves, more where people, traffic or the pointer change the picture */); post.finish(time, cam, high ? 0.06 : pose.z < 90 ? 0.3 : 3, high ? 900 : 60000, high); cam.updateProjectionMatrix() /* labels and clicks use the steady picture, not the shifted one */; tags(now); if (S.ph && S.walk && (S.view === 'inside' || S.view === 'balcony') && !S.fly) { plan.at(pose.x, pose.y, pose.yaw, Math.min(0.9, (Math.atan(Math.tan((cam.fov * Math.PI) / 360) * cam.aspect)))); const sp = S.trip && S.walk.space(pose.x, pose.y); if (sp) plan.mark(sp.id); else plan.mark(S.space) }
+    if (glass) glass.live = true; city.only(cam.position, sees && S.home.sight.open); layers((near, far) => { lens(near, far); return cam }, nameOver); city.only(); if (glass) glass.live = false
+  } else { lens(pose.z < 90 ? 0.3 : 3, 60000); farRoot.visible = nearRoot.visible = true; cam.layers.enable(0); cam.layers.enable(1); renderer.render(scene, cam) }
+  develop(S.view, 1 - Math.exp(-beat * 1.4)); post.settle(pose.x + pose.y * 3.1 + pose.z * 7.7 + pose.yaw * 91 + pose.pitch * 173 + cam.fov * 13 + W * 0.01 + (PENTHOUSES.indexOf(S.hover) + 1) * 0.37, S.view === 'street' /* cars drive through the picture there */); post.finish(time, cam, high ? 0.06 : pose.z < 90 ? 0.3 : 3, high ? 900 : 60000, high); cam.updateProjectionMatrix() /* labels and clicks use the steady picture, not the shifted one */; tags(now); if (S.ph && S.walk && (S.view === 'inside' || S.view === 'balcony') && !S.fly) { plan.at(pose.x, pose.y, pose.yaw, Math.min(0.9, (Math.atan(Math.tan((cam.fov * Math.PI) / 360) * cam.aspect)))); const sp = S.trip && S.walk.space(pose.x, pose.y); if (sp) plan.mark(sp.id); else plan.mark(S.space) }
+}
+// near things first, so everything they cover is skipped when the city is drawn. eye: gives the camera for a range of distances
+function layers(eye, between) {
+  let c = eye(0.06, 900); farRoot.visible = false; nearRoot.visible = true; depth(0, 0.5); if (S.home?.group.visible) { c.layers.set(SOLID); scene.overrideMaterial = solid; renderer.render(scene, c); scene.overrideMaterial = null; scene.matrixWorldAutoUpdate = false }
+  c.layers.set(0); renderer.render(scene, c); scene.matrixWorldAutoUpdate = false
+  c = eye(3, 60000); farRoot.visible = true; nearRoot.visible = false; depth(0.5, 1); renderer.render(scene, c); between?.()
+  c = eye(0.06, 900); farRoot.visible = false; nearRoot.visible = true; c.layers.set(1); depth(0, 0.5); renderer.render(scene, c); farRoot.visible = true; depth(0, 1)
+}
+// the room in its mirror, if that can be seen
+function reflected(now) {
+  const m = S.home?.state === 'ready' ? S.home.mirror : null; REFLECTED.uMirOn.value = 0; if (m && nearRoot.visible) { lens(0.06, 900); if (m.wanted(cam, post.w, post.h)) { const ssr = SCREEN.uSSR.value; reflected.at = now; SCREEN.uSSR.value = 0; { const { x, z } = m.eye(cam).position, [a, , , b] = m.corners; S.home.show(S.home.sight.through(m.room, [a.x, -a.z, b.x, -b.z], x, -z)); city.only({ x, z }, S.home.sight.open) } m.begin(renderer); depth(0, 1); renderer.clear(); layers((near, far) => { lens(near, far); return m.eye(cam) }); m.end(); city.only(); SCREEN.uSSR.value = ssr } }
+  return m
 }
 // how each view is exposed, which white the film is balanced for, and how strong its colours are
 const FILM = {
-  sunset: { inside: [1.12, 0.94, 1, 1.1], balcony: [1.25, 0.98, 1, 1.05], tower: [1.2, 1, 1, 1.03], street: [1.35, 1, 1, 1.02], area: [1.5, 1, 1, 1] },
-  morning: { inside: [1.6, 1, 1, 1, 1.3], balcony: [0.9, 1, 1, 1, 1.4], tower: [0.95, 1, 1, 1, 1.42], street: [1.32, 1, 1, 1, 1.32], area: [1, 1, 1, 1, 1.45] },
-  night: { inside: [1.2, 0.93, 1, 1.12], balcony: [1.6, 0.98, 1, 1.05], tower: [1.5, 1, 1, 1.03], street: [1.5, 1, 1, 1.02], area: [1.9, 1, 1, 1] },
+  sunset: { inside: [1.42, 0.94, 1, 1.1], balcony: [1.4, 0.98, 1, 1.05], tower: [1.35, 1, 1, 1.03], street: [1.55, 1, 1, 1.02], area: [1.7, 1, 1, 1] },
+  morning: { inside: [1.9, 1, 1, 1, 1.05], balcony: [1, 1, 1, 1, 1.1], tower: [1, 1, 1, 1, 1.12], street: [2.3, 1.05, 1, 0.93, 0.98], area: [1.05, 1, 1, 1, 1.12] },
+  night: { inside: [1.48, 0.93, 1, 1.12], balcony: [1.9, 0.98, 1, 1.05], tower: [1.75, 1, 1, 1.03], street: [1.75, 1, 1, 1.02], area: [2.2, 1, 1, 1] },
 }
-function develop(view, k = 0.03) { const f = FILM[DAY.now][view], w = post.out.uniforms.wb.value; post.exposure.value += (f[0] - post.exposure.value) * k; w.x += (f[1] - w.x) * k; w.y += (f[2] - w.y) * k; w.z += (f[3] - w.z) * k; const s = post.out.uniforms.sat; s.value += ((f[4] ?? 1.16) - s.value) * k }
-function capture(id) { const ssr = SCREEN.uSSR.value, disc = DAY.u.uDisc.value; DAY.u.uDisc.value = 0 /* the sun itself is added sharply, not from the small picture */; SCREEN.uSSR.value = 0; farRoot.visible = nearRoot.visible = true; depth(0, 1); groundOrder(ground, false); S.home.capture(scene, id); groundOrder(ground, true); SCREEN.uSSR.value = ssr; DAY.u.uDisc.value = disc }
+// how bright a room is on average when it is exposed as above. Darker rooms get a longer exposure and brighter ones a shorter one, but only by a part of the difference: a dark room should stay the darker one
+const METER = { sunset: { inside: -2.85, balcony: -3 }, morning: { inside: -2.85, balcony: -2.3 }, night: { inside: -3, balcony: -4.1 } }, EASE = 0.5
+function develop(view, k) { const f = FILM[DAY.now][view], w = post.out.uniforms.wb.value, o = post.out.uniforms, aim = METER[DAY.now][view]; if (k === 1) post.quick = true; o.ease.value += ((aim === undefined ? 0 : EASE) - o.ease.value) * k; if (aim !== undefined) o.aim.value += (aim - o.aim.value) * k; post.exposure.value += (f[0] - post.exposure.value) * k; w.x += (f[1] - w.x) * k; w.y += (f[2] - w.y) * k; w.z += (f[3] - w.z) * k; const s = post.out.uniforms.sat; s.value += ((f[4] ?? 1) - s.value) * k }
+// The rooms get their panoramas one step per frame: first wherever one is going, the others while nothing moves
+let taking = null, taken = 0 // when the last step was
+function photograph(now) {
+  const h = S.home; if (h?.state !== 'ready' || !h.probes.length) { S.want.clear(); taking = null; return } for (const q of S.want) if (!h.probes.includes(q)) S.want.delete(q)
+  if (taking?.home !== h || taking.turn !== h.turn) taking = null; const calmNow = now - lastMove > 500 && !S.fly, next = S.want.values().next().value ?? (calmNow ? h.probes[0] : null); if (!next) return
+  taking ??= { home: h, turn: h.turn, shots: h.capture(scene, next) }; taken = now; if (shoot(() => taking.shots.next()).done) taking = null
+}
+// everything as it has to be for a panorama, and back again
+function shoot(f) {
+  const ssr = SCREEN.uSSR.value, disc = DAY.u.uDisc.value, rt = renderer.getRenderTarget(), a = farRoot.visible, b = nearRoot.visible, auto = scene.matrixWorldAutoUpdate; DAY.u.uDisc.value = 0 /* the sun itself is added sharply, not from the small picture */; REFLECTED.uMirOn.value = 0; SCREEN.uSSR.value = 0; farRoot.visible = nearRoot.visible = scene.matrixWorldAutoUpdate = true; depth(0, 1); groundOrder(ground, false)
+  try { return f() } finally { groundOrder(ground, true); SCREEN.uSSR.value = ssr; DAY.u.uDisc.value = disc; farRoot.visible = a; nearRoot.visible = b; scene.matrixWorldAutoUpdate = auto; renderer.setRenderTarget(rt) }
+}
+function capture(id) { taking = null; const shots = S.home.capture(scene, id); while (!shoot(() => shots.next()).done); } // all at once
 function nameOver() {
-  const u = post.name.uniforms, k = S.view === 'tower' ? smooth((introT - 0.2) / 1.6) : 0; nameOver.a = (nameOver.a ?? 0) + ((S.trip && S.view !== 'tower' ? 0 : k) - (nameOver.a ?? 0)) * 0.08; if (nameOver.a < 0.01) return
-  const a = W / H, w = a < 0.85 ? 0.94 : Math.min(0.93, (0.62 * post.nameAspect) / a), h = (w * a) / post.nameAspect; pt.set(0, 233, 0).project(cam); u.box.value.set((orbit.az + 1.92) * 0.12 - (2 * post.jitter[0]) / post.w /* pt has the small shift of this frame already */, pt.y + h * (post.two ? (phone() ? -0.5 : 0.02) : 0.42), w, h); u.a.value = nameOver.a; renderer.render(post.nameScene, post.cam)
+  const u = post.name.uniforms, k = S.view === 'tower' ? smooth((introT - 0.2) / 1.6) : 0; nameOver.a = (nameOver.a ?? 0) + ((S.trip && S.view !== 'tower' ? 0 : k) - (nameOver.a ?? 0)) * (1 - Math.exp(-beat * 3.5)); if (nameOver.a < 0.01) return void post.nameAt.set(0, 0, 0, 0)
+  const a = W / H, w = a < 0.85 ? 0.94 : Math.min(0.93, (0.62 * post.nameAspect) / a), h = (w * a) / post.nameAspect; pt.set(0, 233, 0).project(cam); u.box.value.set((orbit.az + 1.92) * 0.12 - (2 * post.jitter[0]) / post.w /* pt has the small shift of this frame already */, pt.y + h * (post.two ? (phone() ? -0.5 : 0.02) : 0.42), w, h); u.a.value = nameOver.a; post.nameAt.set(u.box.value.x + (2 * post.jitter[0]) / post.w, u.box.value.y + (2 * post.jitter[1]) / post.h, w * 1.01, h * 1.02) /* where it is without that shift */; renderer.render(post.nameScene, post.cam)
 }
 // where names of buildings can go: under the page name (on a phone also under the times of day), and not over a title or a button
 function room(now) {
@@ -324,7 +375,7 @@ function tags(now) {
 buildUi(); resize(); new ResizeObserver(resize).observe($('#stage'))
 start().catch((e) => { console.error(e); lost = true; unhint(); $('#load-text').textContent = LOST })
 if (import.meta.env.DEV) {
-  const shot = (name, w = 960, h = 540, fov = null) => new Promise((r) => { const o = [W, H, scale]; W = w; H = h; renderer.setSize(w, h, false); post.size(w, h); cam.aspect = w / h; lens.k = fov ? 0 : 1; lens.fov = fov; zoom.v = 1; develop(S.view, 1); for (let i = 0; i < 14; i++) draw(0); canvas.toBlob((b) => { [W, H, scale] = o; applySize(); fetch(`http://127.0.0.1:5999/${name}`, { method: 'POST', body: b, mode: 'no-cors' }).then(() => r(b.size)) }, 'image/jpeg', 0.9) })
+  const shot = async (name, w = 960, h = 540, fov = null) => { const o = [W, H]; W = w; H = h; renderer.setSize(w, h, false); post.size(w, h); cam.aspect = w / h; const hold = () => { lens.k = fov ? 0 : 1; lens.fov = fov; zoom.v = 1 }; hold(); develop(S.view, 1); for (let i = 0; i < 14; i++) { draw(0); if (i < 4) { await tick() /* whether a mirror shows is only known a frame later */; hold() } } return new Promise((r) => canvas.toBlob((b) => { [W, H] = o; applySize(); fetch(`http://127.0.0.1:5999/${name}`, { method: 'POST', body: b, mode: 'no-cors' }).then(() => r(b.size)) }, 'image/jpeg', 0.9)) }
   const wait = (f, ms = 40000) => new Promise((r, j) => { const t = performance.now(), g = () => (f() ? r() : performance.now() - t > ms ? j(new Error('timeout')) : setTimeout(g, 60)); g() })
   const tour = async (id, only) => { await wait(() => ready); const ph = byId(id); if (S.ph !== ph || !S.walk) { enter(ph, 'great'); await wait(() => S.ph === ph && S.home?.state === 'ready' && !S.trip && !S.fly && !fading) } while (S.home.probes.length) capture(S.home.probes[0]); let i = 0; for (const r of [...ph.rooms, ...ph.terraces]) { const s = S.walk.spot(r.id); i++; if (only && !only.includes(r.id)) continue; S.trip = null; S.view = r.type === 'terrace' ? 'balcony' : 'inside'; S.space = r.id; Object.assign(pose, { x: s.x, y: s.y, z: ph.z + EYE, yaw: s.yaw, pitch: s.pitch }); await shot(`${id}_${String(i - 1).padStart(2, '0')}_${r.id}${DAY.now === 'sunset' ? '' : '_' + DAY.now}.jpg`, 800, 450) } return i }
   const up = async (id, only, pitch = 0.55) => { await wait(() => ready); const ph = byId(id); if (S.ph !== ph || !S.walk) await tour(id, ['none']); for (const r of ph.rooms) { if (only && !only.includes(r.id)) continue; const s = S.walk.spot(r.id); S.trip = null; S.view = 'inside'; S.space = r.id; Object.assign(pose, { x: s.x, y: s.y, z: ph.z + EYE, yaw: s.yaw, pitch }); await shot(`up_${id}_${r.id}_${DAY.now}.jpg`, 800, 450) } }
@@ -344,5 +395,5 @@ if (import.meta.env.DEV) {
     await stand(name, room, [p.x + k[0] * d + k[1] * 0.5, -p.z + k[1] * d + k[0] * 0.5, 1.6], [p.x, -p.z, 1.45], w, h, 55); return [best.t.object.name, best.t.distance.toFixed(1)]
   }
   const hour = async (t) => { await changeHour(t); post.out.uniforms.old.value = 0 }
-  Object.assign(window, { busyWith: () => coat && { turnNo: coat.trip.turnNo, entering, wants: coat.trip.ph.id }, look, stand, near, shower, DAY, hour, setHour, wait, up, tour, tours, S, pose, orbit, cam, scene, renderer, post, FILM, go, enter, goSpace, STREET, PENTHOUSES, ORBITS, setOrbit, shot, tower: () => tower, view: { get scale() { return scale }, set scale(v) { scale = v; applySize() } } })
+  Object.assign(window, { city: () => city, busyWith: () => coat && { turnNo: coat.trip.turnNo, entering, wants: coat.trip.ph.id }, look, stand, near, shower, DAY, hour, setHour, wait, up, tour, tours, S, pose, orbit, cam, scene, renderer, post, FILM, METER, go, enter, goSpace, STREET, PENTHOUSES, ORBITS, setOrbit, shot, tower: () => tower, bean, pace, view: { get scale() { return pace.scale }, set scale(v) { pace.fix = v; applySize() } } })
 }

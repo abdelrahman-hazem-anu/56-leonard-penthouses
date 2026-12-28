@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from math import pi
 from geo import *
 import rooms as RM, light
+full_speed()
 a = sys.argv[sys.argv.index('--') + 1:]
 PID, WORK, OUT = a[:3]; SIZE = int(a[3]) if len(a) > 3 else 2048; SPP = int(a[4]) if len(a) > 4 else 160; THREADS = int(a[5]) if len(a) > 5 else 10
 HERE = os.path.dirname(os.path.abspath(__file__)); TIMES = json.load(open(f'{HERE}/../src/times.json'))
@@ -27,8 +28,12 @@ def smooth_normals(P, tol=0.64):
         ok = j < cnt[pid]; f = fid[o[np.minimum(st[pid] + j, len(o) - 1)]]; use = ok & ((nu[f] * nu[fid]).sum(1) > tol); out[use] += nf[f[use]]
     return out / (np.linalg.norm(out, axis=1, keepdims=True) + 1e-20)
 def libmesh(name):
+    if '#' in name and name not in cache:  # one item of a set, standing on its own
+        V, N, U, F, m = libmesh(name.split('#')[0]); of, boxes = single(V, F, axes=(0, 1, 2) if '##' in name else (0, 1)); i = int(name.split('#')[-1]); f = F[of == i]; ids, inv = np.unique(f, return_inverse=True); v = V[ids]; low = v[v[:, 2] < boxes[i][0][2] + 0.002]; cache[name] = (v - [*(low.min(0) + low.max(0))[:2] / 2, boxes[i][0][2]], N[ids], U[ids], inv.reshape(-1, 3), [q for q, k in zip(m, of) if k == i])
     if name not in cache:
-        with bpy.data.libraries.load(f'{WORK}/lib.blend') as (src, dst): dst.objects = [name]
+        for file in ('lib.blend', 'more.blend'):  # the furniture, the everyday things
+            with bpy.data.libraries.load(f'{WORK}/{file}') as (src, dst): dst.objects = [name] if name in src.objects else []
+            if name in bpy.data.objects: break
         ob = bpy.data.objects[name]; me = ob.data; me.calc_loop_triangles(); want = SLIM.get(name)
         if want and len(me.loop_triangles) > want:  # small things on tables do not need thousands of triangles
             bpy.context.scene.collection.objects.link(ob); q = ob.modifiers.new('d', 'DECIMATE'); q.ratio = want / len(me.loop_triangles); me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get())); bpy.context.scene.collection.objects.unlink(ob); me.calc_loop_triangles()
@@ -37,7 +42,9 @@ def libmesh(name):
         nn = np.empty(len(me.loops) * 3); me.corner_normals.foreach_get('vector', nn); nn = nn.reshape(-1, 3)
         if want: nn[lp] = smooth_normals(v[vi[lp]].reshape(-1, 3, 3))
         uv = np.empty(len(me.loops) * 2); me.uv_layers[0].data.foreach_get('uv', uv); uv = uv.reshape(-1, 2)
-        mi = np.empty(nt, int); me.loop_triangles.foreach_get('material_index', mi); names = ['ph_' + re.sub(r'\W', '_', re.sub(r'\.\d+$', '', m.name)) for m in me.materials]
+        mi = np.empty(nt, int); me.loop_triangles.foreach_get('material_index', mi); clear = file == 'more.blend' and np.array([bool(re.search('glass|_lens$', m.name, re.I)) for m in me.materials])
+        if clear is not False and clear[mi].any(): mi, lp = mi[~clear[mi]], lp.reshape(-1, 3)[~clear[mi]].ravel()  # lenses this small: left out, as clear glass is
+        names = ['ph_' + re.sub(r'\W', '_', re.sub(r'\.\d+$', '', m.name)) for m in me.materials]
         key = np.column_stack([vi[lp], np.round(nn[lp] * 90).astype(int), np.round(uv[lp] * 4096).astype(int)]); _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True); q = lp[first]
         cache[name] = (v[vi[q]], nn[q], uv[q] * (1, -1) + (0, 1), inv.reshape(-1, 3), [names[i] for i in mi])
     return cache[name]
@@ -418,17 +425,18 @@ if TOUCH:  # lights only what is new, what stands near a change, and the points 
     def tell(P_, N_, F_, M_): m_ = np.full(len(P_), -1); m_[F_.ravel()] = np.repeat([names[q_] for q_ in M_], 3); return np.column_stack([np.round(P_ * 20000), np.round(N_ * 50), m_]).astype(np.int64)
     n0 = len(old['vtx0']); key_ = np.unique(np.concatenate([tell(old['vtx0'], old['vtx1'], old['vtx3'], old['vtx4']), tell(VV, VN, VF, VM)]), axis=0, return_inverse=True)[1].ravel(); k0, k1 = key_[:n0], key_[n0:]; cnt_ = np.bincount(k0, minlength=key_.max() + 1); st_ = np.concatenate([[0], np.cumsum(cnt_)[:-1]]); o0, o1 = np.argsort(k0, kind='stable'), np.argsort(k1, kind='stable')
     first = np.concatenate([[True], k1[o1][1:] != k1[o1][:-1]]); nth = np.empty(len(k1), int); nth[o1] = np.arange(len(k1)) - np.maximum.accumulate(np.where(first, np.arange(len(k1)), 0)); moved = cnt_[k1] == 0; was = np.where(moved, 0, o0[np.minimum(st_[k1] + np.minimum(nth, np.maximum(cnt_[k1], 1) - 1), n0 - 1)])
-    if (moved & ~one).mean() > 0.2 or (la * lb)[fresh].sum() > 0.2 * (la * lb).sum(): log('FAILED: too much is new (%d of %d points, %.0f m2 of walls), this home has to be baked again' % (moved.sum(), len(VV), (la * lb)[fresh].sum())); sys.exit(1)
+    finer = 'FINER' in os.environ; much = 0.4 if finer else 0.2  # FINER=1: things were only given more points and stand where they stood, so the walls around them keep their light
+    if (moved & ~one).mean() > much or (la * lb)[fresh].sum() > 0.2 * (la * lb).sum(): log('FAILED: too much is new (%d of %d points, %.0f m2 of walls), this home has to be baked again' % (moved.sum(), len(VV), (la * lb)[fresh].sum())); sys.exit(1)
     def tree_of(P_): t_ = mathutils.kdtree.KDTree(len(P_)); [t_.insert(p_, i) for i, p_ in enumerate(P_.tolist())]; t_.balance(); return t_
     kd = tree_of(old['vtx0']); was[moved] = [kd.find(p_)[1] for p_ in VV[moved].tolist()]; left = np.bincount(k1, minlength=key_.max() + 1)[k0] == 0
     # the places where something changed, one point for every 5 cm
     def spread(Q_): g_ = [np.linspace(0, 1, max(2, int(np.linalg.norm(Q_[i] - Q_[0]) / 0.2) + 1)) for i in (1, 2)]; i_, j_ = (q_.ravel()[:, None] for q_ in np.meshgrid(*g_)); return Q_[0] + (Q_[1] - Q_[0]) * i_ + (Q_[2] - Q_[0]) * j_
     if (moved & one).any(): hung = tree_of(np.unique(np.round(VV[moved & one] * (50, 50, 0)), axis=0) / 50); left[left] = [hung.find((x_, y_, 0))[2] > 0.15 for x_, y_, _ in old['vtx0'][left].tolist()]  # a curtain folded differently in the same place changes nothing for the walls around it
     spots = np.concatenate([VV[moved & ~one], old['vtx0'][left]] + [spread(q_) for q_ in np.concatenate([Q[fresh & ~high(Q, N)], Q0[lost & ~high(Q0, old['lit1'])]])]); spots = spots[np.unique(np.round(spots * 20).astype(int), axis=0, return_index=True)[1]] if len(spots) else np.full((1, 3), -99.0); kd = tree_of(spots); near_to = lambda P_, d_: np.array([kd.find(p_)[2] < d_ for p_ in P_.tolist()], bool)
-    want = fresh | np.array([near_to(spread(q_), 0.6).any() for q_ in Q])
+    want = fresh | np.array([not finer and near_to(spread(q_), 0.6).any() for q_ in Q])
     # the many small lamps leave grain on small panels, where the noise filter takes it for detail: more samples for those
     def grain(I): P_ = np.pad(np.log(np.maximum(I, 0) + 1e-3), 1, 'edge'); return np.median(np.abs(P_[1:-1, 1:-1] - (P_[:-2, 1:-1] + P_[2:, 1:-1] + P_[1:-1, :-2] + P_[1:-1, 2:]) / 4))
-    lum = old['A_lamps'].astype(np.float32).sum(2); rough = np.array([min(wh0[i]) > 6 and grain(lum[at0[i, 1]:at0[i, 1] + wh0[i, 1], at0[i, 0]:at0[i, 0] + wh0[i, 0]]) > 0.025 for i in src.tolist()]) & np.array([sum(MATS.get(m_, {}).get('avg', [1])) > 0.12 for m_ in M[::2].tolist()]); log('grainy walls: %d, %.0f m2' % (rough.sum(), (la * lb)[rough].sum())); want |= rough; more = float(np.clip(16 * 150 / max(1, (la * lb)[want].sum()), 1, 16)) if rough.any() else 1
+    lum = old['A_lamps'].astype(np.float32).sum(2); rough = np.array([min(wh0[i]) > 6 and grain(lum[at0[i, 1]:at0[i, 1] + wh0[i, 1], at0[i, 0]:at0[i, 0] + wh0[i, 0]]) > 0.025 for i in src.tolist()]) & np.array([sum(MATS.get(m_, {}).get('avg', [1])) > 0.12 for m_ in M[::2].tolist()]); log('grainy walls: %d, %.0f m2' % (rough.sum(), (la * lb)[rough].sum())); want |= rough & (not finer); more = float(np.clip(16 * 150 / max(1, (la * lb)[want].sum()), 1, 16)) if rough.any() else 1
     log('walls and floors to light: %d of %d, %.0f of %.0f m2, new %d, gone %d' % (want.sum(), nq, (la * lb)[want].sum(), (la * lb).sum(), fresh.sum(), lost.sum()))
     for k in ('lamps', 'evening', 'morning', 'bounce', 'beam'): old['L_' + k] = old['L_' + k][was]
     lum = sum(old['L_' + k].astype(np.float32) for k in ('lamps', 'evening', 'morning', 'bounce')).sum(1); ours = ~one & ~np.char.startswith(of_.astype(str), 'ph_') & (of_ != 'frame')
@@ -436,7 +444,7 @@ if TOUCH:  # lights only what is new, what stands near a change, and the points 
     for r in ph['rooms']: x0, y0, x1, y1 = r['r']; k = (VV[:, 0] > x0) & (VV[:, 0] < x1) & (VV[:, 1] > y0) & (VV[:, 1] < y1) & (VV[:, 2] < H); dark |= k & (lum < 0.12 * (np.median(lum[k]) if k.any() else 0))
     black = np.array([i for i in np.flatnonzero(dark & ours) if free_ways(i, 0.3)[0] > 14], int); sel = moved | (fabric if 'cloth' not in old else False); sel[black] = True; kv = tree_of(VV)
     for i in black: near_ = np.array([q_[1] for q_ in kv.find_range(VV[i].tolist(), 0.3)]); sel[near_[(VN[near_] @ VN[i] > 0.7) & ours[near_]]] = True  # the black has crept into the points around it
-    k = ours & ~sel & (VV > spots.min(0) - 0.5).all(1) & (VV < spots.max(0) + 0.5).all(1); k[k] = near_to(VV[k], 0.5); sel |= k
+    k = ours & ~sel & (VV > spots.min(0) - 0.5).all(1) & (VV < spots.max(0) + 0.5).all(1); k[k] = near_to(VV[k], 0.1 if finer else 0.5); sel |= k
     of = sel[VF].any(1); ids = np.unique(VF[of]); at_ = np.full(len(VV), -1); at_[ids] = np.arange(len(ids)); log('touching up', len(black), 'black points and', int(moved.sum()), 'moved ones, with those around them', int(sel.sum()))
     oN = mesh('others', VV, VN, VF[~of], VM[~of]); oT = mesh('touch', VV[ids], VN[ids], at_[VF[of]], VM[of]); oT.data.color_attributes.new('L', 'FLOAT_COLOR', 'POINT'); oT.data.color_attributes.active_color_index = 0; oV.hide_render = True; pick = sel[ids]
     if want.any(): k = np.repeat(want, 2); oS = mesh('stay', V, N, F[~k], M[~k]); oP = mesh('part', V, N, F[k], M[k]); uv = oP.data.uv_layers.new(name='L'); uv.data.foreach_set('uv', U2[F[k].ravel()].astype(np.float32).ravel()); oP.data.uv_layers.active = uv; oL.hide_render = True
@@ -455,7 +463,7 @@ if TOUCH:  # lights only what is new, what stands near a change, and the points 
             if want[q_]: out_[y_ - 1:y_ + h_ + 1, x_ - 1:x_ + w_ + 1] = atlas[y_ - 1:y_ + h_ + 1, x_ - 1:x_ + w_ + 1]
             else: (a_, b_), (c_, d_) = at0[src[q_]], wh0[src[q_]]; out_[y_:y_ + h_, x_:x_ + w_] = fit(A_[b_:b_ + d_, a_:a_ + c_], w_, h_); out_[y_ - 1, x_:x_ + w_] = out_[y_, x_:x_ + w_]; out_[y_ + h_, x_:x_ + w_] = out_[y_ + h_ - 1, x_:x_ + w_]; out_[y_ - 1:y_ + h_ + 1, x_ - 1] = out_[y_ - 1:y_ + h_ + 1, x_]; out_[y_ - 1:y_ + h_ + 1, x_ + w_] = out_[y_ - 1:y_ + h_ + 1, x_ + w_ - 1]
         L = old['L_' + name]
-        if name != 'beam': cy.samples = round(max(28 if name == 'lamps' else 12, min(1, 60000 / max(1, of.sum())) * (64 if name == 'lamps' else 48))); bake(oT, 'VERTEX_COLORS', parts); new = L.astype(np.float32); new[ids[pick]] = read(oT, len(ids))[pick]
+        if name != 'beam': cy.samples = round(max((40 if finer else 28) if name == 'lamps' else 16 if finer else 12, min(1, 60000 / max(1, of.sum())) * (64 if name == 'lamps' else 48))); bake(oT, 'VERTEX_COLORS', parts); new = L.astype(np.float32); new[ids[pick]] = read(oT, len(ids))[pick]
         if name != 'beam' and (moved & one).any(): oN.hide_render = oT.hide_render = True; oR.hide_render = oB.hide_render = False; bake(oB, 'VERTEX_COLORS', parts); new[moved & one] = both(new[one], read(oB, int(one.sum())))[moved[one]]; oN.hide_render = oT.hide_render = False; oR.hide_render = oB.hide_render = True  # the other side of new curtains and throws
         if name != 'beam': L[ids[pick]] = along(even(new))[ids[pick]]  # the same clean-up as after a full bake, or points inside an armrest leave black smudges
         PASSES[name] = (out_.astype(np.float16), L.astype(np.float16)); log(name, 'touched up')
@@ -483,7 +491,7 @@ for (v_, _, _, f_, m_, _), clear in ((lit.arrays(), 0), (vtx.arrays(), 0), (glas
     if not clear: stamp(pts, 4, 1.3, 1.8)
 log('grid', nx, ny, 'free m2 %.0f' % (((grid & 3) == 1).sum() * CELL * CELL))
 # ---- the furniture as seen from the street: one small mesh with its light painted on
-keep = VM[:] != 'frame'; ff = VF[keep]; ids, inv = np.unique(ff, return_inverse=True); fv = VV[ids]; key = np.unique(np.round(fv * 250).astype(int), axis=0, return_index=True, return_inverse=True); me = bpy.data.meshes.new('far'); tri = key[2].ravel()[inv.reshape(-1, 3)]; tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]; me.from_pydata(fv[key[1]], [], tri.tolist()); ob = bpy.data.objects.new('far', me); sc.collection.objects.link(ob); q = ob.modifiers.new('d', 'DECIMATE'); q.ratio = min(1, 7000 / len(tri)); me = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh(); me.calc_loop_triangles()
+keep = VM[:] != 'frame'; ff = VF[keep]; ids, inv = np.unique(ff, return_inverse=True); fv = VV[ids]; key = np.unique(np.round(fv * 250).astype(int), axis=0, return_index=True, return_inverse=True); me = bpy.data.meshes.new('far'); tri = key[2].ravel()[inv.reshape(-1, 3)]; tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]; tri = tri[light.big(fv[key[1]], tri)]; me.from_pydata(fv[key[1]], [], tri.tolist()); ob = bpy.data.objects.new('far', me); sc.collection.objects.link(ob); q = ob.modifiers.new('d', 'DECIMATE'); q.ratio = min(1, 7000 / len(tri)); me = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh(); me.calc_loop_triangles()
 FV = np.empty(len(me.vertices) * 3); me.vertices.foreach_get('co', FV); FV = FV.reshape(-1, 3); FF = np.empty(len(me.loop_triangles) * 3, int); me.loop_triangles.foreach_get('vertices', FF)
 alb = np.zeros((len(VV), 3)); lut = {n: MATS.get(n, {}).get('avg', [0.5, 0.45, 0.4]) for n in np.unique(VM)}; alb[VF.ravel()] = np.repeat(np.array([lut[n] for n in VM]), 3, 0); kd = mathutils.kdtree.KDTree(len(ids))
 for i_, p_ in enumerate(VV[ids]): kd.insert(p_, i_)

@@ -43,12 +43,12 @@ body.home #stage::after { opacity: 1; }
 #hint { position: absolute; left: 50%; top: 24px; translate: -50% 0; background: var(--sheet); border-radius: 6px; padding: 9px 14px; font-size: 14px; opacity: 0; transition: opacity 0.4s; pointer-events: none; white-space: nowrap; }
 #hint.on { opacity: 1; }
 
-#views { position: absolute; right: 22px; bottom: 22px; display: flex; background: #0e1a2ecc; border-radius: 9px; padding: 4px; backdrop-filter: blur(10px); }
+#views { position: absolute; right: 22px; bottom: 22px; display: flex; background: #0e1a2ee0; border-radius: 9px; padding: 4px; }
 #views button { color: var(--pale); font-size: 15px; font-weight: 540; padding: 10px 15px; border-radius: 6px; min-height: 44px; }
 #views button:hover { background: #ffffff1c; }
 #views button[aria-pressed='true'] { background: var(--taxi); color: var(--ink); }
 
-#hours { position: absolute; right: 22px; bottom: 84px; display: flex; background: #0e1a2ecc; border-radius: 9px; padding: 4px; backdrop-filter: blur(10px); }
+#hours { position: absolute; right: 22px; bottom: 84px; display: flex; background: #0e1a2ee0; border-radius: 9px; padding: 4px; }
 #hours button { display: flex; align-items: center; gap: 7px; color: var(--pale); font-size: 14px; font-weight: 540; padding: 8px 13px 8px 10px; border-radius: 6px; min-height: 40px; }
 #hours button:hover { background: #ffffff1c; }
 #hours button[aria-pressed='true'] { background: var(--pale); color: var(--ink); }

@@ -39,7 +39,28 @@ const cover = [
   (x, y) => `<rect x="${x}" y="${y}" width="${CW}" height="${CH}" fill="#e2ddd3"/><rect x="${x}" y="${y + 236}" width="${CW}" height="116" fill="#8a6a4c"/><ellipse cx="${x + 200}" cy="${y + 262}" rx="74" ry="14" fill="#5f4733" opacity=".5"/><path d="M${x + 146} ${y + 172}h108c0 60 -26 88 -54 88s-54 -28 -54 -88z" fill="#39434a"/><path d="M${x + 312} ${y + 258}c-34 -20 -30 -84 -12 -100v-30h28v30c18 16 22 80 -12 100z" fill="#c7b69a"/><circle cx="${x + 392}" cy="${y + 246}" r="17" fill="#c58a2c"/><text x="${x + 34}" y="${y + 70}" font-family="Rockwell" font-size="40" fill="#2b2622">The Long Table</text>`,
 ]
 
+// four labels for bottles, 88 mm each: red wine, white wine, sparkling wine, olive oil. The houses are invented
+export function labels() {
+  const r = rng(4711), o = [], t = (x, y, s, size, face, fill, more = '') => o.push(`<text x="${x}" y="${y}" text-anchor="middle" font-family="${face}" font-size="${size}" fill="${fill}" ${more}>${esc(s)}</text>`), box = (x, y, w, h, fill, more = '') => o.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" ${more}/>`)
+  const hatch = (x0, x1, top, low, ink, gap, w) => { for (let x = x0; x <= x1; x += gap) { const a = top(x) + r() * 5, b = low(x) - r() * 9; if (b > a) o.push(`<path d="M${x.toFixed(1)} ${a.toFixed(1)} q${(2 + r() * 3).toFixed(1)} ${((b - a) / 2).toFixed(1)} ${(5 + r() * 3).toFixed(1)} ${(b - a).toFixed(1)}" stroke="${ink}" stroke-width="${w}" fill="none"/>`) } }
+  // red wine: cream paper with a small engraving of hills, a house and cypresses
+  box(0, 0, 512, 512, '#efe6d2'); box(20, 20, 472, 472, 'none', 'stroke="#6b2a22" stroke-width="2.5"'); box(28, 28, 456, 456, 'none', 'stroke="#6b2a22" stroke-width="1"'); t(256, 78, 'TENUTA', 24, 'Garamond', '#3a2a22', 'letter-spacing="9"'); t(256, 140, 'Valdombra', 66, 'Garamond', '#2a1c17')
+  const far = (x) => 238 - 20 * Math.sin(x / 74) - 11 * Math.sin(x / 31), near = (x) => 276 - 18 * Math.sin(x / 96 + 2.1), base = () => 322; for (const [f, w] of [[far, 1.6], [near, 2.2]]) o.push('<polyline fill="none" stroke="#4a332a" stroke-width="' + w + '" points="' + Array.from({ length: 80 }, (_, i) => 60 + i * 5).map((x) => x + ',' + f(x).toFixed(1)).join(' ') + '"/>'); hatch(62, 448, far, near, '#7a6152', 6.5, 1); hatch(62, 448, near, base, '#5b4337', 4.6, 1.3)
+  box(286, 212, 46, 34, '#efe6d2', 'stroke="#4a332a" stroke-width="2"'); o.push('<path d="M280 214 L309 194 L338 214 Z" fill="#8a4a36" stroke="#4a332a" stroke-width="2"/>'); for (const [x, h] of [[262, 62], [350, 70], [368, 54], [150, 48], [166, 58]]) o.push(`<path d="M${x} ${far(x) + 20} q-9 -${h * 0.45} 0 -${h} q9 ${h * 0.55} 0 ${h} Z" fill="#33402c"/>`)
+  t(256, 368, 'Rosso Riserva', 38, 'Garamond', '#6b2a22', 'font-style="italic"'); t(256, 418, '2016', 34, 'Garamond', '#2a1c17', 'letter-spacing="6"'); t(256, 466, '750 ml    13,5 % vol', 17, 'Garamond', '#5b4a40')
+  // white wine: plain white paper, three small trees
+  box(512, 0, 512, 512, '#f6f4ee'); box(560, 60, 416, 1.6, '#8f8a7e'); box(560, 450, 416, 1.6, '#8f8a7e'); for (const [x, k] of [[716, 0.86], [768, 1.1], [822, 0.78]]) { o.push(`<path d="M${x} 226 V${226 - 34 * k}" stroke="#23221f" stroke-width="3.5"/>`); for (let i = 0; i < 46; i++) { const a = r() * 6.283, q = Math.sqrt(r()) * 27 * k; o.push(`<circle cx="${(x + q * Math.cos(a)).toFixed(1)}" cy="${(226 - 52 * k + q * 1.12 * Math.sin(a)).toFixed(1)}" r="${(2 + r() * 2.6).toFixed(1)}" fill="#23221f"/>`) } }
+  t(768, 300, 'Les Trois Charmes', 44, 'Palatino Linotype', '#1f1e1b'); t(768, 350, 'CHARDONNAY', 22, 'Century Gothic', '#4a473f', 'letter-spacing="7"'); t(768, 408, '2019', 28, 'Palatino Linotype', '#1f1e1b'); t(768, 484, '75 cl    12,5 % vol', 16, 'Palatino Linotype', '#6d695f')
+  // sparkling wine: black paper printed in gold
+  box(0, 512, 512, 512, '#131313'); box(22, 534, 468, 468, 'none', 'stroke="#b9954f" stroke-width="3"'); o.push('<circle cx="256" cy="626" r="50" fill="none" stroke="#b9954f" stroke-width="3"/><circle cx="256" cy="626" r="42" fill="none" stroke="#b9954f" stroke-width="1.2"/>'); t(256, 645, 'A', 56, 'Bodoni MT', '#c9a75f'); for (let i = 0; i < 15; i++) { const a = Math.PI * (0.12 + 0.76 * (i / 14)); for (const g of [-1, 1]) o.push(`<ellipse cx="${(256 + g * 66 * Math.sin(a)).toFixed(1)}" cy="${(626 - 66 * Math.cos(a)).toFixed(1)}" rx="8" ry="3" fill="#b9954f" transform="rotate(${(g * (a * 57.3 - 40)).toFixed(0)} ${(256 + g * 66 * Math.sin(a)).toFixed(1)} ${(626 - 66 * Math.cos(a)).toFixed(1)})"/>`) }
+  t(256, 778, 'Aubrelle', 78, 'Bodoni MT', '#d2b06a'); t(256, 830, 'GRANDE CUVÉE', 25, 'Century Gothic', '#c9a75f', 'letter-spacing="8"'); t(256, 892, 'Brut', 40, 'Bodoni MT', '#d2b06a', 'font-style="italic"'); t(256, 966, '750 ml    12 % vol', 17, 'Century Gothic', '#a88a4e')
+  // olive oil: grey-green paper with a twig
+  box(512, 512, 512, 512, '#d9d8c3'); o.push('<path d="M690 742 C742 700 792 668 846 610" stroke="#4d5430" stroke-width="4" fill="none"/>'); for (let i = 0; i < 13; i++) { const f = i / 12, x = 690 + 156 * f, y = 742 - 118 * f - 14 * Math.sin(f * 3.14), g = i % 2 ? 1 : -1, a = -38 + g * (34 + r() * 18); o.push(`<path d="M0 0 q22 -10 50 0 q-28 10 -50 0 Z" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${a.toFixed(0)}) scale(${(1.05 + r() * 0.4).toFixed(2)})" fill="${['#59643a', '#6c7746', '#4b5631'][i % 3]}"/>`) } for (const [x, y] of [[742, 716], [792, 676], [770, 712]]) o.push(`<ellipse cx="${x}" cy="${y}" rx="12" ry="17" fill="#2d2f22" transform="rotate(24 ${x} ${y})"/>`)
+  t(768, 826, 'Tornavela', 43, 'Palatino Linotype', '#2c3020'); t(768, 872, 'olio extra vergine', 23, 'Palatino Linotype', '#4a4f35', 'font-style="italic"'); t(768, 902, 'di oliva', 23, 'Palatino Linotype', '#4a4f35', 'font-style="italic"'); t(768, 978, '500 ml', 18, 'Palatino Linotype', '#5d6148')
+  return sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">${o.join('')}</svg>`)).removeAlpha().webp({ quality: 88 }).toBuffer()
+}
 export function prints({ out, jobs, average }) {
+  jobs.push(async () => { const buf = await labels(); fs.writeFileSync(`${out}/labels.webp`, buf); await average(buf, 'labels') })
   jobs.push(async () => {
     const r = rng(2718), rows = [], svg = []; let i = 0
     for (let row = 0; row < 3; row++) {
@@ -82,26 +103,19 @@ const GLAZE = {
   glaze_sand: (n, r) => { const S = 96, at = Array.from({ length: S * S }, () => []); for (let k = 0; k < 2600; k++) { const x = r(), y = r(), q = 0.0007 + 0.0024 * r() ** 4; at[Math.floor(y * S) * S + Math.floor(x * S)].push([x, y, q, 0.45 + 0.5 * r()]) } return (x, y, v) => { let s = 0; const a = Math.floor(x * S), b = Math.floor(y * S); for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) for (const [px, py, q, k] of at[((b + j + S) % S) * S + ((a + i + S) % S)]) { let dx = Math.abs(px - x); dx = Math.min(dx, 1 - dx); const d = Math.hypot(dx * 0.35, (py - y) * 0.42) / (q * 0.4); s = Math.max(s, k * Math.max(0, 1.35 - d)) } s = Math.min(1, s); const t = 1 + (n(3, y * 74, 9) - 0.5) * 0.07 + (n(x * 6, y * 7, 6) - 0.5) * 0.10 - 0.10 * Math.max(0, 0.3 - v); return [[0xd2, 0x62], [0xc4, 0x42], [0xa8, 0x2a]].map(([c, d]) => (c * (1 - s) + d * s) * t) } },
 }
 export const PRINTED = { // finishes made here: texture, metres per repeat, colour (linear), roughness
-  books: { map: 'books', s: 1, tint: [1, 1, 1], rough: 0.74, metal: 0, own: 1 },
-  lift_steel: { map: 'brushed', nmap: 'brushed_n', s: 0.7, tint: [0.62, 0.61, 0.59], rough: 0.36, metal: 1 }, lift_brass: { map: 'brushed', nmap: 'brushed_n', s: 0.7, tint: [0.66, 0.43, 0.17], rough: 0.36, metal: 1 },
+  books: { map: 'books', s: 1, tint: [1, 1, 1], rough: 0.74, metal: 0, own: 1 }, labels: { map: 'labels', s: 1, tint: [1, 1, 1], rough: 0.6, metal: 0, own: 1 },
+  lift_steel: { map: 'brushed', nmap: 'brushed_n', s: 0.7, tint: [0.62, 0.61, 0.59], rough: 0.36, metal: 1 }, lift_brass: { map: 'brushed', nmap: 'brushed_n', s: 0.7, tint: [0.68, 0.485, 0.23], rough: 0.36, metal: 1 },
   glaze_sea: { map: 'glaze_sea', s: 0.42, tint: [1, 1, 1], rough: 0.15, metal: 0, own: 1 }, glaze_ink: { map: 'glaze_ink', s: 0.42, tint: [1, 1, 1], rough: 0.14, metal: 0, own: 1 }, glaze_sand: { map: 'glaze_sand', s: 0.42, tint: [1, 1, 1], rough: 0.4, metal: 0, own: 1 },
 }
-// rug_05: the drawing stays, its lawn green becomes dark moss wool with a quiet bronze border, in the uneven bands of hand-dyed yarn
-export const DYE = {
-  async rug_05(im) {
-    const { data, info } = await im.raw().toBuffer({ resolveWithObject: true }), { width: w, height: h } = info, r = rng(7), bands = Array.from({ length: 40 }, () => r() - 0.5), lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), srgb = (v) => Math.round(255 * Math.max(0, Math.min(1, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)))
-    let f = 0, b = 0, nf = 0, nb = 0; const L = new Float32Array(w * h), edge = new Float32Array(w * h); for (let i = 0; i < w * h; i++) { const [R, G, B] = [0, 1, 2].map((k) => lin(data[i * 3 + k] / 255)); L[i] = 0.3 * R + 0.59 * G + 0.11 * B; edge[i] = Math.max(0, Math.min(1, (R - 0.010) / 0.022)); if (edge[i] < 0.1) { f += L[i]; nf++ } else if (edge[i] > 0.9) { b += L[i]; nb++ } } f /= nf; b /= nb
-    const field = [0x3a, 0x42, 0x33].map((v) => lin(v / 255)), border = [0x7a, 0x6c, 0x4a].map((v) => lin(v / 255))
-    for (let y = 0; y < h; y++) { const q = (y / h) * 39, j = Math.floor(q), t = q - j, s = t * t * (3 - 2 * t), tone = 1 + 0.30 * (bands[j] * (1 - s) + bands[Math.min(39, j + 1)] * s); for (let x = 0; x < w; x++) { const i = y * w + x, e = edge[i], k = (L[i] / (f * (1 - e) + b * e)) ** 0.85 * tone * (0.93 + r() * 0.14); for (let c = 0; c < 3; c++) data[i * 3 + c] = srgb((field[c] * (1 - e) + border[c] * e) * k) } }
-    return sharp(data, { raw: info })
-  },
-}
+// the drawing of a rug, ready for the page
+export const RUG = (id) => { const im = sharp(`art-src/${id}.png`).removeAlpha(); return /_0[345789]$/.test(id) ? im.median(5).modulate({ saturation: id === 'rug_05' ? 0.72 : 0.92 }) : im.resize(1024, 1024, { fit: 'inside' }) }
 
 if (process.argv[1]?.endsWith('books.mjs')) { // only these, into finished lists of materials
   const work = process.argv[2], out = 'public/tex', jobs = [], lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), avg = {}
   const average = async (file, id) => { const { data } = await sharp(file).resize(32, 32, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true }); const a = [0, 0, 0]; for (let i = 0; i < data.length; i++) a[i % 3] += lin(data[i] / 255); avg[id] = a.map((v) => v / 1024) }
-  prints({ out, jobs, average }); for (const id in DYE) jobs.push(async () => { const buf = await (await DYE[id](sharp(`art-src/${id}.png`).resize(1024, 1024, { fit: 'inside' }).removeAlpha())).webp({ quality: 84 }).toBuffer(); fs.writeFileSync(`${out}/${id}.webp`, buf); await average(buf, id) })
+  const rugs = fs.readdirSync('art-src').filter((f) => /^rug_\d\d\.png$/.test(f)).map((f) => f.slice(0, -4))
+  prints({ out, jobs, average }); for (const id of rugs) jobs.push(async () => { const buf = await RUG(id).webp({ quality: 82 }).toBuffer(); fs.writeFileSync(`${out}/${id}.webp`, buf); await average(buf, id) })
   await Promise.all(jobs.map((j) => j()))
-  for (const [file, key] of [[`${work}/materials.json`, 'avg'], ['public/data/materials.json', 'far']]) { const M = JSON.parse(fs.readFileSync(file)); for (const id in PRINTED) M[id] = { ...PRINTED[id], tint: PRINTED[id].tint.map((v) => +v.toFixed(4)), [key]: avg[PRINTED[id].map].map((v, q) => +Math.min(0.9, v * PRINTED[id].tint[q]).toFixed(4)) }; for (const id in DYE) M[id][key] = avg[id].map((v) => +Math.min(0.9, v).toFixed(4)); fs.writeFileSync(file + '.new', JSON.stringify(M)); fs.renameSync(file + '.new', file) }
+  for (const [file, key] of [[`${work}/materials.json`, 'avg'], ['public/data/materials.json', 'far']]) { const M = JSON.parse(fs.readFileSync(file)); for (const id in PRINTED) M[id] = { ...PRINTED[id], tint: PRINTED[id].tint.map((v) => +v.toFixed(4)), [key]: avg[PRINTED[id].map].map((v, q) => +Math.min(0.9, v * PRINTED[id].tint[q]).toFixed(4)) }; for (const id of rugs) M[id] = { map: id, s: 1, rough: 0.97, metal: 0, own: 1, [key]: avg[id].map((v) => +Math.min(0.9, v).toFixed(4)) }; fs.writeFileSync(file + '.new', JSON.stringify(M)); fs.renameSync(file + '.new', file) }
   console.log('printed', Object.keys(avg).map((k) => k + ' ' + avg[k].map((v) => v.toFixed(3)).join('/')).join(', '))
 }

@@ -1,9 +1,9 @@
 // Shows the finished website (the folder dist) on this computer. Start it with "npm start" or "node serve.mjs [port]".
 // It needs nothing but Node.js itself, so nothing has to be installed first.
+import { createSocket } from 'node:dgram'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +26,13 @@ const server = createServer(async (req, res) => {
 })
 if (!(await file(root))) { console.error('The finished website is missing (the folder dist). Make it with: npm install, then npm run build'); process.exit(1) }
 server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Port ${port} is already in use by another program. Close it, or choose another port: node serve.mjs ${port + 1}` : e.message); process.exit(1) })
-server.listen(port, () => {
-  const wifi = Object.entries(networkInterfaces()).filter(([n]) => !/virtual|vmware|wsl|hyper-v|loopback/i.test(n)).flatMap(([, a]) => a).find((a) => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'))
-  console.log(`The website is open at  http://localhost:${port}`); if (wifi) console.log(`On a phone in the same Wi-Fi:  http://${wifi.address}:${port}`)
+// The address of this computer in its own network, for a phone in the same Wi-Fi. A computer can have several (virtual machines bring their own), so the system is asked which one it would use to go out. Nothing is sent.
+const address = () => new Promise((done) => {
+  const s = createSocket('udp4'); let open = true
+  const end = (a) => { if (open) { open = false; s.close(); done(a) } }
+  s.on('error', () => end()); s.connect(9, '192.0.2.1', (e) => end(e ? undefined : s.address().address))
+})
+server.listen(port, async () => {
+  console.log(`The website is open at  http://localhost:${port}`)
+  const wifi = await address(); if (wifi) console.log(`On a phone in the same Wi-Fi:  http://${wifi}:${port}`)
 })

@@ -7,7 +7,10 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 BUDGET = {'sofa_02': 2700, 'sofa_03': 6000, 'dining_chair_02': 5000, 'bar_chair_round_01': 4500, 'gallinera_chair': 5000, 'modern_arm_chair_01': 6000,
           'pachira_aquatica_01': 26000, 'potted_plant_01': 26000, 'potted_plant_02': 20000, 'calathea_orbifolia_01': 14000, 'chess_set': 9000, 'marble_bust_01': 9000,
           'book_encyclopedia_set_01': 6000, 'brass_candleholders': 9000, 'wine_bottles_01': 8000, 'desk_lamp_arm_01': 6000, 'classic_laptop': 5000, 'fire_hydrant': 4000,
-          'street_lamp_01': 6000, 'modern_wooden_cabinet': 7000, 'drawer_cabinet': 7000, 'horse_statue_01': 7000, 'modern_coffee_table_02': 6000, 'covered_car': 6000}
+          'street_lamp_01': 6000, 'modern_wooden_cabinet': 7000, 'drawer_cabinet': 7000, 'horse_statue_01': 7000, 'modern_coffee_table_02': 6000, 'covered_car': 6000,
+          # everyday things (their own library: models "more", more.blend)
+          'alarm_clock_01': 3000, 'brass_pan_01': 1600, 'brass_pot_01': 2600, 'carved_wooden_elephant': 4500, 'concrete_cat_statue': 3500, 'horse_head': 4500, 'round_spectacles': 2600, 'tea_set_01': 8000, 'wooden_cutting_board': 500, 'wooden_spoon': 500, 'croissant': 1400, 'lemon': 600,
+          'wicker_basket_01': 6000, 'wicker_basket_02': 6000, 'standing_picture_frame_01': 900, 'standing_picture_frame_02': 900, 'office_notepads': 900, 'digital_wrist_watch': 3000, 'vintage_binocular': 5000, 'Camera_01': 5000, 'mantel_clock_01': 5000, 'Ukulele_01': 3000, 'carrot_cake': 3000, 'stationery_supplies': 3000}
 SKIP = {'sofa_03': ['fringe'], 'fire_hydrant': ['aged'], 'brass_candleholders': ['flame'], 'pachira_aquatica_01': ['_a', '_b', '_c'], 'calathea_orbifolia_01': ['_b', '_c', '_d', '_e']}
 info, objs = {}, []
 for m in sorted(os.listdir(src)):

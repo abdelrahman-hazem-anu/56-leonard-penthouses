@@ -24,7 +24,7 @@ export class Walk {
   // best place to stand in a room, and where to look from there
   spot(id) { if (!this.spots[id]) for (const _ of this.look(id)); return this.spots[id] }
   // the same search in small steps, for doing it while something moves
-  *look(id) { const r = this.ph.rooms.find((r) => r.id === id); this.spots[id] ??= r ? yield* this._room(r) : yield* this._terrace(this.ph.terraces.find((t) => t.id === id)) }
+  *look(id) { const t = this.ph.terraces.find((t) => t.id === id); this.spots[id] ??= t ? yield* this._terrace(t) : yield* this._room(this.ph.rooms.find((r) => r.id === id) ?? this.ph.rooms[0] /* a link to a room that this home does not have */) }
   *_room(r) {
     const [x0, y0, x1, y1] = r.r, inR = (x, y) => x > x0 && x < x1 && y > y0 && y < y1, P = this.ph.plate; const want = { great: 0.62, dining: 0.6, kitchen: 0.3, eatin: 0.4, study: 0.5, library: 0.5, music: 0.5, primary: 0.5, bed: 0.45, bath: 0.42, foyer: 0.12, hall: 0.2 }[r.type] ?? 0.5; let best = null
     for (const need of [0.45, 0.3, 0.18]) {

@@ -1,8 +1,11 @@
-// Turns NYC Open Data (building footprints, street centrelines, borough outlines)
+﻿// Turns NYC Open Data (building footprints, street centrelines, borough outlines)
 // into one compact binary mesh around 56 Leonard Street.
-// usage: node build/city.mjs <folder with near/far/tall/roads/boro.json> [out dir]
+// usage: node build/city.mjs <folder with near/far/tall/roads/boro.json> [out dir] [shapes.gz]
+import { createInterface } from 'node:readline'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
+import { pathToFileURL } from 'node:url'
+import sharp from 'sharp'
 import { ShapeUtils, Vector2 } from 'three'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { unpack } from '../src/unpack.js'
@@ -18,6 +21,8 @@ export const local = (lon, lat) => {
   const x = (lon - LON) * kx, y = (lat - LAT) * ky
   return [x * C - y * S - 9, x * S + y * C + 11]
 }
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await build() // not when another script only borrows local()
+async function build() {
 const rnd = (seed) => { let t = (seed * 1831565813) | 0; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
 
 const area = (r) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1] } return a / 2 }
@@ -48,6 +53,29 @@ const outset = (r, d) => {
   })
 }
 
+
+// Cast both ways through the part's horizontal section using the packed triangle normal.
+let rays = 0, reversed = 0
+function checkWall(c,k,rings,p,q) {
+  if (!process.argv[4]) return
+  for (const t of [2/3,1/3]) {
+    const i=4*k, j=i+4
+    const dx=c.p[i+2]-c.p[j+2], dy=c.p[i]-c.p[j]
+    if ((!dx && !dy) || (t>0.5 ? c.p[j+1]===c.p[j+5] : c.p[i+1]===c.p[i+13])) continue
+    const x=p[0]+t*(q[0]-p[0]), y=p[1]+t*(q[1]-p[1])
+    let front=0, back=0
+    for (const r of rings) edges(r,(a,b)=>{
+      const u=(a[0]-x)*dy-(a[1]-y)*dx, v=(b[0]-x)*dy-(b[1]-y)*dx
+      if ((u>0)===(v>0)) return
+      const f=u/(u-v), d=(a[0]+f*(b[0]-a[0])-x)*dx+(a[1]+f*(b[1]-a[1])-y)*dy
+      if (d>1e-7) front++
+      if (d< -1e-7) back++
+    })
+    rays++
+    if (front%2 || !(back%2)) reversed++
+  }
+}
+
 class Layer {
   constructor(scale) { this.scale = scale; this.chunks = new Map() }
   chunk(k) { if (!this.chunks.has(k)) this.chunks.set(k, { p: [], u: [], i: [], n: 0 }); return this.chunks.get(k) }
@@ -60,6 +88,7 @@ class Layer {
       const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 0.15) continue
       const cols = Math.max(1, Math.round(L / bay)) * 64
       const k = [this.v(c, a[0], a[1], z0, 0, h, tag), this.v(c, b[0], b[1], z0, cols, h, tag), this.v(c, b[0], b[1], z1, cols, h, tag), this.v(c, a[0], a[1], z1, 0, h, tag)]
+      if (this===near) checkWall(c,k[0],[r],a,b)
       c.i.push(k[0], k[1], k[2], k[0], k[2], k[3])
     }
   }
@@ -98,24 +127,44 @@ function styleOf(y, h, a, s) {
 }
 function building(b) {
   if (skip.has(b.bin)) return
-  let h = +b.height_roof * 0.3048; if (!h || h < 2.5) return
+  const height = +b.height_roof * 0.3048; if (!height || height < 2.5) return
   for (const poly of b.the_geom.coordinates) {
     let r = poly[0].map(([lo, la]) => local(lo, la)); r.pop(); if (r.length < 3) continue
-    const c0 = centroid(r), d = Math.hypot(...c0), A = Math.abs(area(r)); if (A < 18) continue
+    let c0 = centroid(r), A = Math.abs(area(r)), h = height
+    const d = Math.hypot(...c0); if (A < 18) continue
     r = simplify(r, d < 350 ? 0.35 : d < 1200 ? 0.9 : d < 3000 ? 2.0 : 4.0); if (r.length < 3 || Math.abs(area(r)) < 12) continue
     const seed = +b.bin % 251, s = rnd(+b.bin), year = +b.construction_year || 1950, L = d < 3150 ? near : far
     const c = L.chunk(d < 3150 ? `${Math.floor(c0[0] / 700)},${Math.floor(c0[1] / 700)}` : `${Math.floor((Math.atan2(c0[1], c0[0]) + Math.PI) / (Math.PI / 6))}`)
     const st = styleOf(year, h, A, s), bay = BAY[st]
+    const model = models.get(poly)
     count++
-    if (h > 88 && A > 1900 && r.length >= 4) {
-      const f = Math.sqrt(Math.max(0.24, Math.min(0.8, 1500 / A)))
-      if (st === DECO) { const t = [[1, 0, 0.32], [(1 + f) / 2 + 0.06, 0.32, 0.58], [f, 0.58, 0.88], [f * 0.66, 0.88, 1]]; for (const [k, a, z] of t) L.prism(c, scaleRing(r, k, c0), h * a, h * z, st, seed, bay, h) }
-      else { const ph = Math.min(38, h * 0.2); L.prism(c, r, 0, ph, st, seed, bay, h); const q = scaleRing(r, f, c0); L.prism(c, q, ph, h, st, seed, bay, h); L.prism(c, scaleRing(q, 0.7, c0), h, h + 5, PLAIN, seed, 4, h + 5) }
-      continue
+    if (model) {
+      const begin=c.n
+      measured(c,model,d,st,seed,bay)
+      if (['1085517','1001416','1002192','1001394','1087485','1001572','1086510'].includes(b.bin)) {
+        let peak=0, roof=0
+        for (let j=begin;j<c.n;j++) {
+          peak=Math.max(peak,c.p[j*4+1])
+          if (((c.p[j*4+3]+32768)>>8)===ROOF) roof=Math.max(roof,c.p[j*4+1])
+        }
+        console.log(b.bin,'roof',roof/10,'with lip',peak/10)
+      }
+      if (model.detailed || !model.main.flat) continue
+      h=model.main.z
+      r=model.main.rings[0].map(([x,y])=>[x,y])
+      c0 = centroid(r)
+      A = model.main.size
+    } else {
+      if (h > 88 && A > 1900 && r.length >= 4) {
+        const f = Math.sqrt(Math.max(0.24, Math.min(0.8, 1500 / A)))
+        if (st === DECO) { const t = [[1, 0, 0.32], [(1 + f) / 2 + 0.06, 0.32, 0.58], [f, 0.58, 0.88], [f * 0.66, 0.88, 1]]; for (const [k, a, z] of t) L.prism(c, scaleRing(r, k, c0), h * a, h * z, st, seed, bay, h) }
+        else { const ph = Math.min(38, h * 0.2); L.prism(c, r, 0, ph, st, seed, bay, h); const q = scaleRing(r, f, c0); L.prism(c, q, ph, h, st, seed, bay, h); L.prism(c, scaleRing(q, 0.7, c0), h, h + 5, PLAIN, seed, 4, h + 5) }
+        continue
+      }
+      const lip = d < 700 ? 1.0 : 0
+      L.walls(c, r, 0, h, st, seed, bay)
+      L.cap(c, r, h - lip, ROOF, seed)
     }
-    const lip = d < 700 ? 1.0 : 0
-    L.walls(c, r, 0, h, st, seed, bay)
-    L.cap(c, r, h - lip, ROOF, seed)
     if (d < 260 && (st === MASONRY || st === LOFT)) { // cornices you can see from the street
       for (const [z0, z1, o] of [[h - 1.1, h + 0.15, 0.55], [h - 1.5, h - 1.1, 0.28], [4.6, 5.0, 0.35]]) { const q = outset(r, o); L.walls(c, q, z0, z1, PLAIN, seed, 4); L.cap(c, q, z1, PLAIN, seed); const rev = [...q].reverse(); L.cap(c, rev, z0, PLAIN, seed) }
     }
@@ -132,7 +181,272 @@ function building(b) {
     }
   }
 }
-for (const f of ['near', 'far', 'tall']) for (const b of read(f)) building(b)
+const within = (p, ring) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const a = ring[i], b = ring[j]; if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c } return c }
+const PARTY = 11
+const shapes = new Map(), blocks = new Map(), models = new Map()
+const key = ([x,y]) => x + ',' + y
+const dist = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1])
+const cell = (x,y) => Math.floor(x/40) * 1000 + Math.floor(y/40)
+const inside = (p, rings) => within(p,rings[0]) && !rings.slice(1).some(r => within(p,r))
+
+function indexPart(owner, rings, h) {
+  const x = rings[0].map(p => p[0]), y = rings[0].map(p => p[1])
+  const part = { owner, rings, h }
+  for (let i = Math.floor(Math.min(...x)/40); i <= Math.floor(Math.max(...x)/40); i++)
+    for (let j = Math.floor(Math.min(...y)/40); j <= Math.floor(Math.max(...y)/40); j++) {
+      const k = i*1000+j
+      if (!blocks.has(k)) blocks.set(k,[])
+      blocks.get(k).push(part)
+    }
+}
+function neighbour(owner,p) {
+  let z = 0
+  for (const part of blocks.get(cell(...p)) ?? []) {
+    if (owner !== part.owner && part.h > z && inside(p,part.rings)) z = part.h
+  }
+  return z
+}
+
+function edges(r,fn) {
+  for (let i=0;i<r.length;i++) fn(r[i],r[(i+1)%r.length])
+}
+const edgeKey = (p,q) => key(p)+'/'+key(q)
+function outline(parts,tol) {
+  // Cancel shared edges, then simplify each shared chain just once.
+  const graph = new Map(), nodes = new Map()
+  for (const part of parts) for (const ring of part.rings) edges(ring,(p,q) => {
+    if (!dist(p,q)) return
+    const other = graph.get(edgeKey(q,p))
+    if (other && other.part.flat && part.flat && other.part.z === part.z) graph.delete(edgeKey(q,p))
+    else graph.set(edgeKey(p,q), {p,q,part})
+  })
+  for (const {p,q} of graph.values()) {
+    for (const [a,b] of [[p,q],[q,p]]) {
+      if (!nodes.has(key(a))) nodes.set(key(a),new Set())
+      nodes.get(key(a)).add(key(b))
+    }
+  }
+  const groups = new Map()
+  for (const edge of graph.values()) {
+    const k = edge.part.flat ? edge.part.z : edge.part
+    if (!groups.has(k)) groups.set(k,new Map())
+    const g = groups.get(k), id = key(edge.p)
+    if (!g.has(id)) g.set(id,[])
+    g.get(id).push(edge)
+  }
+  const result = []
+  for (const g of groups.values()) {
+    const holes = [], outer = []
+    while (g.size) {
+      const r = []
+      let id = g.keys().next().value
+      const start = id
+      do {
+        const list = g.get(id)
+        if (!list) return parts.map(p=>p.rings)
+        const {p,q} = list.pop()
+        if (!list.length) g.delete(id)
+        r.push(p)
+        id = key(q)
+      } while (id !== start)
+      if (r.length<3) continue
+      const cuts = r.flatMap((p,i) => nodes.get(key(p)).size>2 ? [i] : [])
+      let s = []
+      if (!cuts.length) s = simplify(r,tol)
+      else for (let i=0;i<cuts.length;i++) {
+        const path = r.concat(r).slice(cuts[i],(cuts[i+1] ?? cuts[0]+r.length)+1)
+        const rev = key(path[0])>key(path.at(-1))
+        const chain = simplifyLine(rev ? path.reverse() : path,tol)
+        s.push(...(rev ? chain.reverse() : chain).slice(0,-1))
+      }
+      if (s.length<3 || area(s)*area(r)<=0) s = r
+      if (area(s)>0) outer.push([s])
+      else holes.push(s)
+    }
+    for (const hole of holes) outer.find(([r])=>within(hole[0],r))?.push(hole)
+    result.push(...outer)
+  }
+  return result
+}
+
+function prepare([,,roofs,walls],d) {
+  // Median displacement of matching 2014 vertices in the current footprint survey.
+  for (const polys of [roofs,walls]) for (const rings of polys) for (const r of rings) for (const p of r) {
+    p[0]-=0.575
+    p[1]+=0.724
+  }
+  const tol = d<400 ? 0.25 : d<1200 ? 0.6 : 1.5, limit = d<400 ? 6 : d<1200 ? 20 : 60
+  // Some interior rings are encoded as separate clockwise polygons.
+  const outer = roofs.filter(([r])=>area(r)>0)
+  for (const [hole] of roofs) if (area(hole)<0) {
+    const owner = outer.filter(([r])=>r[0][2]===hole[0][2] && within(centroid(hole),r))
+      .sort(([a],[b])=>area(a)-area(b))[0]
+    if (owner) owner.push(hole)
+  }
+  const parts = outer.map(rings => {
+    rings.forEach((r,i)=>{ if ((area(r)>0) !== (i===0)) r.reverse() })
+    const z = rings[0][0][2]
+    return {rings,z,flat:rings[0].every(p=>p[2]===z),size:Math.abs(area(rings[0]))}
+  }).sort((a,b)=>b.size-a.size)
+  if (!parts.length) return
+  const main = parts[0], detailed = parts.some(p=>p.size<60 && p.z>main.z)
+  const border = new Map()
+  // Absorb small patches into the adjoining roof so their holes stay filled.
+  for (const part of parts) {
+    if (part.size<limit && part!==main) {
+      let best=0, target
+      edges(part.rings[0],(a,b)=>{
+        const adj = border.get(edgeKey(b,a))
+        if (adj?.flat && dist(a,b)>best) { target=adj; best=dist(a,b) }
+      })
+      if (target) {
+        part.z=target.z
+        part.flat=true
+        for (const r of part.rings) for (const p of r) p[2]=part.z
+      }
+    }
+    for (const r of part.rings) edges(r,(p,q)=>border.set(edgeKey(p,q),part))
+  }
+  const caps = outline(parts,tol)
+  // Each vertical CityGML wall here has just two distinct plan points.
+  // Keep its measured sill unless the adjoining roof was simplified.
+  const spans = new Map()
+  for (const [r] of walls) {
+    const a=r[0], b=r.find(p=>dist(a,p)>0)
+    if (!b) continue
+    const ends = p => {
+      const zs = r.filter(q=>!dist(p,q)).map(q=>q[2])
+      return [Math.min(...zs),Math.max(...zs)]
+    }
+    const u=ends(a), v=ends(b)
+    spans.set(edgeKey(a,b),[u,v])
+    spans.set(edgeKey(b,a),[v,u])
+  }
+  return {caps,main,detailed,spans}
+}
+
+function measured(c,model,d,st,seed,bay) {
+  const sides = new Map()
+  if (model.base) measured(c,{caps:[model.base],spans:new Map(),owner:model},700,st,seed,bay)
+  for (const rings of model.caps) {
+    const flat = rings[0].every(p=>p[2]===rings[0][0][2])
+    const pts = rings.map(r=>r.map(([x,y])=>new Vector2(x,y)))
+    const base = c.n
+    for (const r of rings) {
+      for (const p of r) near.v(c,...p,0,0,(ROOF<<8)|seed)
+      edges(r,(p,q)=>sides.set(edgeKey(p,q),{p,q,rings,lip:d<700 && flat ? 1 : 0}))
+    }
+    for (const t of ShapeUtils.triangulateShape(pts[0],pts.slice(1))) c.i.push(...t.map(i=>base+i))
+  }
+  // Link both ends before assigning columns so the starting vertex doesn't split a facade.
+  const starts = new Map()
+  for (const side of sides.values()) {
+    const k = key(side.p)
+    if (!starts.has(k)) starts.set(k,[])
+    starts.get(k).push(side)
+  }
+  for (const side of sides.values()) {
+    const {p,q} = side, L = dist(p,q)
+    if (!L) continue
+    const next = (starts.get(key(q)) ?? []).find(({q:r,prev})=> !prev &&
+      Math.abs((r[0]-q[0])*(q[1]-p[1])-(r[1]-q[1])*(q[0]-p[0])) < 0.03*L &&
+      (r[0]-q[0])*(q[0]-p[0])+(r[1]-q[1])*(q[1]-p[1]) > 0)
+    if (next) { side.next = next; next.prev = side }
+  }
+  for (const side of sides.values()) {
+    if (side.prev) continue
+    const run = { length: 0 }
+    for (let s = side; s && !s.run; s = s.next) {
+      s.run = run
+      s.offset = run.length
+      run.length += dist(s.p,s.q)
+    }
+  }
+  for (const {p,q,rings,lip,run,offset = 0} of sides.values()) {
+    const other = sides.get(edgeKey(q,p))
+    const span = model.spans.get(edgeKey(p,q))
+    const exact = span && span[0][1]===p[2] && span[1][1]===q[2]
+    const a = other?.q[2] ?? (exact ? span[0][0] : 0)
+    const b = other?.p[2] ?? (exact ? span[1][0] : 0)
+    if (a+b>=p[2]+q[2]) continue
+    const L=dist(p,q), dx=(q[0]-p[0])/L, dy=(q[1]-p[1])/L
+    if (!L) continue
+    const width = run?.length ?? L, cols = Math.max(1,Math.round(width/bay))*64
+    const point = t => [p[0]+t*L*dx,p[1]+t*L*dy]
+    const sample = t => neighbour(model.owner ?? model,[p[0]+t*dx+0.7*dy,p[1]+t*dy-0.7*dx])
+    const steps = Math.max(3,Math.ceil(L/3))
+    let start=0, hidden=sample(L*0.5/steps)
+    for (let i=1;i<=steps;i++) {
+      const next = i===steps ? -1 : sample(L*(i+0.5)/steps)
+      if (next===hidden) continue
+      const end=i/steps
+      const mix=(x,y,t)=>x+(y-x)*t
+      const mid=point((start+end)/2)
+      const probe=[mid[0]+0.08*dy,mid[1]-0.08*dx]
+      const floor=model.base && inside(probe,model.base) ? model.base[0][0][2] : 0
+      const covered=model.owner?.caps.some(cap=>inside([mid[0]-0.08*dy,mid[1]+0.08*dx],cap))
+      const top=t=>mix(p[2],q[2],t)+lip, low=t=>Math.max(hidden,floor,mix(a,b,t))
+      const h=Math.max(top(start),top(end))
+      if (!covered && h>Math.min(low(start),low(end))) {
+        const style = width<1.2 || h-Math.min(low(start),low(end))<1.5 ? PLAIN : hidden ? PARTY : st
+        const v=(t,z)=>near.v(c,mix(p[0],q[0],t),mix(p[1],q[1],t),Math.min(z,top(t)),Math.round(cols*(offset+t*L)/width),Math.round(h*10),(style<<8)|seed)
+        const k=v(start,low(start))
+        v(end,low(end)); v(end,top(end)); v(start,top(start))
+        checkWall(c,k,rings,point(start),point(end))
+        c.i.push(k,k+1,k+2,k,k+2,k+3)
+      }
+      hidden=next
+      start=end
+    }
+  }
+}
+
+const input = ['near','far','tall'].flatMap(read)
+if (process.argv[4]) {
+  const lines = createInterface({input:fs.createReadStream(process.argv[4]).pipe(zlib.createGunzip())})
+  for await (const line of lines) {
+    const row=JSON.parse(line), bin=row[0]
+    if (!shapes.has(bin)) shapes.set(bin,[])
+    shapes.get(bin).push(row)
+  }
+  for (const b of input) {
+    const h=+b.height_roof*0.3048
+    if (skip.has(b.bin) || !(h>=2.5)) continue
+    for (const poly of b.the_geom.coordinates) {
+      const r=poly[0].slice(0,-1).map(p=>local(...p)), centre=centroid(r), d=Math.hypot(...centre)
+      if (d>=3150 || Math.abs(area(r))<18) continue
+      const rows=shapes.get(b.bin)??[]
+      const distance=row=>dist(centre,centroid(row[2][0][0]))
+      const row=rows.filter(row=>Math.abs(row[1]-h)<=h*0.25).sort((a,b)=>distance(a)-distance(b))[0]
+      if (row && distance(row)<Math.max(50,Math.sqrt(Math.abs(area(r)))*2)) {
+        rows.splice(rows.indexOf(row),1)
+        const model=prepare(row,d)
+        if (!model?.caps.length) continue
+        // A newer podium can extend past the surveyed building.
+        const rings = poly.map(r=>r.slice(0,-1).map(p=>local(...p)))
+        const size = rings.reduce((s,r,i)=>s+(i?-1:1)*Math.abs(area(r)),0)
+        const covered = model.caps.flat().reduce((s,r)=>s+area(r),0)
+        if (covered<size*0.985) {
+          const z = Math.min(...model.caps.map(([r])=>r[0][2]))-0.15
+          if (z>0) {
+            model.base=rings.map((r,i)=>{
+              if ((area(r)>0)!==(i===0)) r.reverse()
+              return r.map(p=>[...p,z])
+            })
+            indexPart(model,model.base,z)
+          }
+        }
+        models.set(poly,model)
+        for (const rings of model.caps) indexPart(model,rings,rings[0][0][2])
+      } else indexPart(poly,[r],h)
+    }
+  }
+  shapes.clear()
+  console.log('measured',models.size,'extended bases',[...models.values()].filter(m=>m.base).length)
+}
+for (const b of input) building(b)
+models.clear()
+blocks.clear()
 
 // ---- landmarks the footprint data cannot describe
 const labels = []
@@ -192,35 +506,45 @@ const bridges = [
 
 // ---- New Jersey is outside the city data: placed by hand from the real waterfront
 const nj = [[-74.0405, 40.7015], [-74.0335, 40.7075], [-74.0325, 40.7165], [-74.0325, 40.7265], [-74.0265, 40.7355], [-74.0235, 40.7465], [-74.0215, 40.7555], [-74.0135, 40.7685], [-73.998, 40.79], [-74.09, 40.81], [-74.14, 40.76], [-74.13, 40.70], [-74.075, 40.67], [-74.055, 40.69]].map((p) => local(...p))
+const coast = JSON.parse(fs.readFileSync(new URL('./shore.json', import.meta.url))), dry = (r) => r.every((p) => coast.some((c) => within(p, c))) // the real shore, see shore.mjs; the outline above only orders the blocks
 const kNJ = far.chunk('nj'), placed = []
 for (const [lo, la, h, w, st] of [[-74.0341, 40.7131, 238, 46, GLASS], [-74.0352, 40.7158, 274, 34, GLASS], [-74.0337, 40.7166, 166, 40, GLASS], [-74.0349, 40.7189, 160, 36, CONDO], [-74.0338, 40.7203, 212, 30, GLASS], [-74.0352, 40.7214, 168, 32, CONDO], [-74.0337, 40.7253, 145, 40, OFFICE], [-74.0349, 40.7266, 162, 36, OFFICE], [-74.0335, 40.7279, 130, 40, GLASS], [-74.0355, 40.7290, 118, 36, CONDO], [-74.0370, 40.7175, 150, 32, CONDO], [-74.0378, 40.7142, 130, 34, GLASS], [-74.0432, 40.7178, 213, 32, CONDO], [-74.0628, 40.7322, 229, 34, CONDO], [-74.0615, 40.7331, 183, 34, CONDO], [-74.0255, 40.7415, 60, 60, OFFICE], [-74.0248, 40.7505, 62, 50, CONDO]]) { const p = local(lo, la); count++; placed.push(p); far.prism(kNJ, rect(p[0], p[1], w, w * 0.8, 0.54), 0, h, st, Math.round(h) % 251, BAY[st]) }
 // the blocks between them follow the way the waterfront is built: towers by the water, apartment houses, then rows of houses with yards behind
-const within = (p, ring) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const a = ring[i], b = ring[j]; if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c } return c }
+
 const shore = (p) => { let m = 1e9; for (let i = 0; i < 8; i++) { const [a, b] = [nj[i], nj[i + 1]], dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy))); m = Math.min(m, Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)) } return m }
 for (let i = -24; i < 14; i++) for (let j = -13; j < 52; j++) {
   const E = i * 78, N = j * 128, at = (e, n) => local(-74.0335 + (E + e) / 84370, 40.7165 + (N + n) / 111320), p = at(0, 0), d = shore(p), r = (k) => rnd(i * 977 + j * 131 + k * 7919 + 40000), sd = Math.floor(r(1) * 250)
-  if (!within(p, nj) || d < 52 || d > 1750 || placed.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 62) || (N < -650 && d < 1300)) continue // the last one: Liberty State Park
-  const put = (e, n, w, l, h, st, z = 0) => { const c = at(e, n); far.prism(kNJ, rect(c[0], c[1], w, l, 0.54), z, h, st, sd, BAY[st]) }, town = N > -650 && N < 1650, kind = r(2)
+  if (!within(p, nj) || d < 52 || d > (N > -650 ? 3700 : 2600) || placed.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 62) || (N < -650 && d < 1300)) continue // the last one: Liberty State Park
+  const put = (e, n, w, l, h, st, z = 0) => { const c = at(e, n); if (!dry(rect(c[0], c[1], w + 14, l + 14, 0.54))) return; far.prism(kNJ, rect(c[0], c[1], w, l, 0.54), z, h, st, sd, BAY[st]) }, town = N > -650 && N < 1650, kind = r(2)
   if (town && kind < 0.66 * Math.exp(-d / 430)) { const h = 58 + 104 * r(3) ** 1.4 * Math.exp(-d / 1500), st = [GLASS, CONDO, GLASS, OFFICE][Math.floor(r(4) * 4)]; put(0, 0, 56, 92, 11 + 9 * r(5), st); put((r(6) - 0.5) * 14, (r(7) - 0.5) * 46, 28 + 9 * r(8), 26 + 12 * r(9), h, st, 9) }
   else if ((town && kind < 0.75) || (N >= 1650 && d < 190)) { const h = town ? 15 + 27 * r(3) ** 1.8 : 27 + 22 * r(3); put(0, (r(6) - 0.5) * 20, 56, 62 + 28 * r(8), h, r(4) < 0.45 ? CONDO : r(4) < 0.7 ? OFFICE : MASONRY) }
   else for (const s of [-1, 1]) { const cut = d < 900 ? (r(5 + s) - 0.5) * 50 : 0, h = 9 + 5.5 * r(7 + s); if (d < 900) { put(s * 20, (cut - 54) / 2, 15, 54 + cut, h, MASONRY); put(s * 20, (cut + 54) / 2, 15, 54 - cut, h + 3.2 * (r(9 + s) - 0.4), MASONRY) } else put(s * 20, 0, 15, 108, h, MASONRY) }
 }
 
 // ---- land and streets
-const land = [{ ring: nj.map((p) => p.map(Math.round)) }]
+const land = coast.map((ring) => ({ ring }))
 for (const b of read('boro')) for (const poly of b.the_geom.coordinates) {
   const r = poly[0].map(([lo, la]) => local(lo, la)); r.pop()
   if (Math.abs(area(r)) < 2500 || Math.min(...r.map((p) => Math.hypot(...p))) > 13000) continue
   const s = simplify(r, 9); if (s.length > 3) land.push({ ring: s.map((p) => p.map((v) => Math.round(v))) })
 }
-const roads = []
+// what crosses the water is no road on the ground (the bridges have their own decks): a line is cut where it leaves the land, to within 8 m
+const roads = [], ashore = (p) => {
+  const parts = []; let on = null
+  for (let i = 1; i < p.length; i++) {
+    const [a, b] = [p[i - 1], p[i]], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 8), at = (k) => [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]
+    for (let k = 0; k < n; k++) { const dry = land.some(({ ring }) => within(at(k + 0.5), ring)); if (dry && !on) on = [at(k)]; else if (!dry && on) { parts.push([...on, at(k)]); on = null } }
+    on?.push(b)
+  }
+  return on ? [...parts, on] : parts
+}
 for (const r of read('roads')) {
-  if (!['1', '2', '3', '4'].includes(r.rw_type)) continue
+  if (!['1', '2', '3'].includes(r.rw_type)) continue // 4 are tunnels, nothing of them can be seen
   for (const l of r.the_geom.coordinates) {
     let p = l.map(([lo, la]) => local(lo, la)); const d = Math.min(...p.map((q) => Math.hypot(...q))); if (d > 2600) continue
     if (r.rw_type === '3' && d < 900 && p.length < 3) continue
     p = simplifyLine(p, 1.2)
-    roads.push([+(Math.max(18, +r.streetwidth || 30) * 0.3048).toFixed(1), r.trafdir === 'TW' ? 2 : r.trafdir === 'TF' ? -1 : 1, ...p.flat().map((v) => +v.toFixed(1))])
+    for (const q of ashore(p)) roads.push([+(Math.max(18, +r.streetwidth || 30) * 0.3048).toFixed(1), r.trafdir === 'TW' ? 2 : r.trafdir === 'TF' ? -1 : 1, ...q.flat().map((v) => +v.toFixed(1))])
   }
 }
 function simplifyLine(a, tol) { if (a.length < 3) return a; const [p, q] = [a[0], a[a.length - 1]], L = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1; let m = 0, k = 0; for (let i = 1; i < a.length - 1; i++) { const d = Math.abs((a[i][0] - p[0]) * (q[1] - p[1]) - (a[i][1] - p[1]) * (q[0] - p[0])) / L; if (d > m) { m = d; k = i } } return m > tol ? [...simplifyLine(a.slice(0, k + 1), tol).slice(0, -1), ...simplifyLine(a.slice(k), tol)] : [p, q] }
@@ -229,10 +553,24 @@ labels.push(['Hudson River', ...local(-74.0215, 40.7215), 6], ['Statue of Libert
 
 // ---- write: packed like the homes, about a seventh of the size, with everything in one file
 const head = { scales: [near.scale, far.scale], layers: [], labels: labels.map(([n, x, y, z]) => [n, Math.round(x), Math.round(y), Math.round(z)]), land, roads, bridges }
+const glow = await sharp(new URL('./glow.png', import.meta.url).pathname.replace(/^\/(\w:)/, '$1').replaceAll('%20', ' ')).extractChannel(0).raw().toBuffer()
 const file = box(), kept = [], push = (kind, ta, count) => { const b = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength), at = file.put(kind, b, count, b.length / count); kept.push([kind, ta, at]); return at }
+const trees = fs.readFileSync(new URL('./trees.bin', import.meta.url)); head.trees = [trees.length / 8, push('v', new Int16Array(trees.buffer.slice(trees.byteOffset, trees.byteOffset + trees.length)), trees.length / 8)] // see trees.mjs
+head.glow = push('r', Uint8Array.from(glow, (v) => Math.round(v / 17) * 17), glow.length) // 256 x 256, the top row is in the north, 18630 m to each side
 for (const L of [near, far]) {
   const P = [], U = [], I = [], groups = []; let base = 0
   for (const [, c] of L.chunks) { if (!c.i.length) continue
+    if (process.argv[4]) {
+      if (!c.p.every(Number.isFinite) || !c.u.every(Number.isFinite)) throw Error('nonfinite vertex')
+      let n=0
+      for (let i=0;i<c.i.length;i+=3) {
+        const [a,b,d]=c.i.slice(i,i+3).map(v=>v*4)
+        const u=[0,1,2].map(j=>c.p[b+j]-c.p[a+j]), v=[0,1,2].map(j=>c.p[d+j]-c.p[a+j])
+        if (u.every((x,j)=>x*v[(j+1)%3]===v[j]*u[(j+1)%3])) continue
+        for (let j=0;j<3;j++) c.i[n++]=c.i[i+j]
+      }
+      c.i.length=n
+    }
     const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9]
     for (let i = 0; i < c.p.length; i += 4) for (let k = 0; k < 3; k++) { const v = c.p[i + k] * L.scale; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v }
     groups.push([I.length, c.i.length, ...mn.map(Math.round), ...mx.map(Math.round)])
@@ -242,11 +580,15 @@ for (const L of [near, far]) {
   console.log('layer', L.scale, 'verts', base, 'tris', I.length / 3, 'chunks', groups.length)
 }
 // it only counts once it has been unpacked again and is the same: every point, and every triangle with its corners in the same order
-const gz = zlib.gzipSync(file.done(head), { level: 9 }); await MeshoptDecoder.ready; const back = unpack(new Uint8Array(zlib.gunzipSync(gz)).buffer, MeshoptDecoder)
+const gz = zlib.gzipSync(file.done(head), { level: 9 }); await MeshoptDecoder.ready; const back = await unpack(new Uint8Array(zlib.gunzipSync(gz)).buffer, MeshoptDecoder)
 for (const [kind, ta, at] of kept) {
-  const b = new ta.constructor(back.buf, at, ta.length), same = kind === 'v' ? ta.every((v, i) => v === b[i]) : ta.every((v, i) => { const t = i - (i % 3), turn = [0, 1, 2].find((k) => b[t + k] === ta[t]); return b[t + ((i - t + turn) % 3)] === v })
+  const b = new ta.constructor(back.buf, at, ta.length), same = kind !== 'i' ? ta.every((v, i) => v === b[i]) : ta.every((v, i) => { const t = i - (i % 3), turn = [0, 1, 2].find((k) => b[t + k] === ta[t]); return b[t + ((i - t + turn) % 3)] === v })
   if (!same) throw new Error('the packed city differs from the original')
 }
-fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(`${out}/city.bin`, gz)
+fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(`${out}/city.bin.new`, gz); fs.renameSync(`${out}/city.bin.new`, `${out}/city.bin`)
 console.log('buildings', count, 'roads', roads.length, 'land', land.length, 'MB', (back.buf.byteLength / 1e6).toFixed(1), '->', (gz.length / 1e6).toFixed(2), 'checked')
-console.log(head.labels)
+if (process.argv[4]) console.log({rays,reversed,outward:100*(1-reversed/rays)})
+console.log('bytes',gz.length,'peak MiB',process.resourceUsage().maxRSS/1024)
+if (!process.argv[4]) console.log(head.labels)
+
+}

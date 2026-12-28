@@ -1,7 +1,7 @@
 // Prepares every surface used in the penthouses: plank floors cut from veneers, veined stone,
 // fabrics, plus the furniture's own maps. Writes public/tex/*.webp and materials.json.
 // usage: node build/materials.mjs <polyhaven dir> <lib.blend.json> <work dir>
-import fs from 'node:fs'; import path from 'node:path'; import sharp from 'sharp'; import { walls } from './walls.mjs'; import { prints, PRINTED, DYE } from './books.mjs'
+import fs from 'node:fs'; import path from 'node:path'; import sharp from 'sharp'; import { walls } from './walls.mjs'; import { prints, PRINTED, RUG } from './books.mjs'
 const [ph, libJson, work] = process.argv.slice(2), out = 'public/tex'
 fs.mkdirSync(out, { recursive: true }); sharp.concurrency(2)
 const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
@@ -11,11 +11,13 @@ const jobs = []
 const avgOf = {} // mean linear colour of each colour map, for light bounce in Blender
 async function average(file, id) { const { data } = await sharp(file).resize(32, 32, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true }); const a = [0, 0, 0]; for (let i = 0; i < data.length; i++) a[i % 3] += lin(data[i] / 255); avgOf[id] = a.map((v) => v / 1024) }
 
+const CALM = { rosewood_veneer1: 0.72 }, calm = (im, from) => (CALM[from] ? im.modulate({ saturation: CALM[from] }) : im) // this veneer was photographed far too orange
+
 // ---- plain PolyHaven surfaces: [id, source, size, grey?]
 const SURF = [['herringbone', 'herringbone_parquet', 1024], ['limestone', 'marble_01', 1024], ['concrete', 'concrete_wall_008', 1024, 0.88], ['slate', 'large_floor_tiles_02', 1024, 0.5], ['linen', 'rough_linen', 512, 1], ['wool', 'poly_wool_herringbone', 512, 1], ['velvet', 'velour_velvet', 512, 1], ['leather', 'brown_leather', 512, 1], ['brick', 'red_brick_03', 1024], ['asphalt', 'concrete_floor_02', 1024, 0.9], ['pavement', 'concrete_pavement', 1024, 0.6],
   ['walnut', 'smoked_walnut_veneer', 1024], ['oak', 'white_oak_veneer', 1024], ['blackoak', 'black_oak_veneer', 1024], ['rosewood', 'rosewood_veneer1', 1024], ['maple', 'white_maple_veneer', 1024], ['greyoak', 'american_walnut_veneer', 1024]]
 for (const [id, from, size, grey] of SURF) jobs.push(async () => {
-  let c = sharp(`${ph}/textures/${from}/diff.jpg`).resize(size, size)
+  let c = calm(sharp(`${ph}/textures/${from}/diff.jpg`).resize(size, size), from)
   if (grey) { // keep the weave or grain, drop the hue, centre the brightness so a tint can set the colour
     const { data, info } = await c.removeAlpha().raw().toBuffer({ resolveWithObject: true }); let m = 0
     const L = new Float32Array(size * size); for (let i = 0; i < L.length; i++) { L[i] = 0.3 * data[i * 3] + 0.59 * data[i * 3 + 1] + 0.11 * data[i * 3 + 2]; m += L[i] } m /= L.length
@@ -31,7 +33,7 @@ for (const [id, from, size, grey] of SURF) jobs.push(async () => {
 const PLANK = [['plank_walnut', 'smoked_walnut_veneer', false, [0.62, 0.5, 0.42]], ['plank_oak', 'white_oak_veneer', true, [1.16, 1.1, 1.0]], ['plank_black', 'black_oak_veneer', false, [0.36, 0.33, 0.31]], ['plank_maple', 'white_maple_veneer', false, [0.98, 0.93, 0.84]], ['plank_grey', 'american_walnut_veneer', false, [1.1, 1.07, 1.02]], ['plank_rose', 'rosewood_veneer1', true, [0.6, 0.55, 0.55]]]
 for (const [id, from, vert, tint] of PLANK) jobs.push(async () => {
   const N = 2048, T = 1024, rows = 20, r = rng(id.length * 977 + id.charCodeAt(6)), px = Buffer.alloc(N * N * 3), nr = Buffer.alloc(N * N * 3, 0)
-  let im = sharp(`${ph}/textures/${from}/diff.jpg`); if (vert) im = sharp(await im.rotate(90).toBuffer())
+  let im = calm(sharp(`${ph}/textures/${from}/diff.jpg`), from); if (vert) im = sharp(await im.rotate(90).toBuffer())
   const t = await im.removeAlpha().raw().toBuffer()
   const H = N / rows
   for (let row = 0; row < rows; row++) {
@@ -66,7 +68,7 @@ const WOOD = { walnut: ['smoked_walnut_veneer', false, [0.6, 0.48, 0.4]], oak: [
 // [id, wood, open joint in pixels of 64, do the ends meet at random, size of the picture]
 const LINED = [['ceil_slat_rose', 'rose', 20, 0], ['ceil_slat_black', 'black', 20, 0], ['ceil_slat_maple', 'maple', 18, 0], ['ceil_board_walnut', 'walnut', 5, 1], ['ceil_board_oak', 'oak', 5, 1], ['wall_slat_walnut', 'walnut', 18, 0, 1024], ['wall_slat_oak', 'oak', 18, 0, 1024], ['wall_slat_grey', 'grey', 18, 0, 1024]]
 for (const [id, wood, gap, ends, N = 2048] of LINED) jobs.push(async () => {
-  const P = 64, T = 1024, [from, vert, tint] = WOOD[wood], r = rng(id.length * 311 + id.charCodeAt(6) * 7 + id.charCodeAt(11)), read = async (n) => { let im = sharp(`${ph}/textures/${from}/${n}.jpg`).resize(T, T); if (vert) im = sharp(await im.rotate(90).toBuffer()); return im.removeAlpha().raw().toBuffer() }, [t, g] = await Promise.all([read('diff'), read('nor')])
+  const P = 64, T = 1024, [from, vert, tint] = WOOD[wood], r = rng(id.length * 311 + id.charCodeAt(6) * 7 + id.charCodeAt(11)), read = async (n) => { let im = sharp(`${ph}/textures/${from}/${n}.jpg`).resize(T, T); if (n === 'diff') im = calm(im, from); if (vert) im = sharp(await im.rotate(90).toBuffer()); return im.removeAlpha().raw().toBuffer() }, [t, g] = await Promise.all([read('diff'), read('nor')])
   const px = Buffer.alloc(N * N * 3), h = new Float32Array(N * N), gx = new Float32Array(N * N), gy = new Float32Array(N * N), step = ends ? 1.35 : 0.7
   for (let row = 0; row < N / P; row++) {
     const cuts = [0]; if (ends) { let x = 200 + Math.floor(r() * 900); while (x < N - 260) { cuts.push(x); x += 760 + Math.floor(r() * 700) } } cuts.push(N)
@@ -116,7 +118,7 @@ jobs.push(async () => { const N = 256, px = Buffer.alloc(N * N * 3); for (let y 
 
 // ---- paintings and rugs (made for this project with an image model)
 const ART = fs.readdirSync('art-src').filter((f) => /^(art|rug)_\d\d\.png$/.test(f)).map((f) => f.slice(0, -4))
-for (const id of ART) jobs.push(async () => { let im = sharp(`art-src/${id}.png`).resize(1024, 1024, { fit: 'inside' }).removeAlpha(); if (DYE[id]) im = await DYE[id](im); const buf = await im.webp({ quality: 84 }).toBuffer(); fs.writeFileSync(`${out}/${id}.webp`, buf); await average(buf, id) })
+for (const id of ART) jobs.push(async () => { const im = id[0] === 'r' ? RUG(id) : sharp(`art-src/${id}.png`).resize(1024, 1024, { fit: 'inside' }).removeAlpha(), buf = await im.webp({ quality: 84 }).toBuffer(); fs.writeFileSync(`${out}/${id}.webp`, buf); await average(buf, id) })
 
 // ---- maps that ship with the furniture
 const lib = JSON.parse(fs.readFileSync(libJson)), M = {}
@@ -151,11 +153,11 @@ Object.assign(M, {
   c_plaster: F('ceil_trowel', 3.4, '#fbf7ee', 0.86), c_plaster_blue: F('ceil_trowel', 3.4, '#cfd8e0', 0.86), c_form: F('ceil_form', 3.6, [1.05, 1.04, 1.02], 0.7),
   c_slat_rose: F('ceil_slat_rose', 1.92, null, 0.42), c_slat_black: F('ceil_slat_black', 1.92, null, 0.42), c_slat_maple: F('ceil_slat_maple', 1.92, null, 0.5), c_board_walnut: F('ceil_board_walnut', 4, null, 0.45), c_board_oak: F('ceil_board_oak', 4, null, 0.5),
   boucle: F('wool', 0.5, '#efe8dc', 0.96), wool_grey: F('wool', 0.6, '#a5a39e', 0.96), wool_char: F('wool', 0.6, '#4a4a4c', 0.96), linen: F('linen', 0.6, '#ede6da', 0.95), linen_sand: F('linen', 0.6, '#cdb999', 0.95), linen_blue: F('linen', 0.6, '#5d7f99', 0.95), linen_rust: F('linen', 0.6, '#a5533a', 0.95),
-  velvet_ink: F('velvet', 0.8, '#1f3a63', 0.8), velvet_green: F('velvet', 0.8, '#1d4a38', 0.8), velvet_red: F('velvet', 0.8, '#7a1f24', 0.8), velvet_ochre: F('velvet', 0.8, '#b98127', 0.8), leather_tan: F('leather', 0.9, '#a8642f', 0.5), leather_dark: F('leather', 0.9, '#3a2820', 0.45), leather_black: F('leather', 0.9, '#1d1c1c', 0.42),
+  velvet_ink: F('velvet', 0.8, '#1f3a63', 0.8), velvet_green: F('velvet', 0.8, '#20463a', 0.8), velvet_red: F('velvet', 0.8, '#74262a', 0.8), velvet_ochre: F('velvet', 0.8, '#b28a48', 0.8), leather_tan: F('leather', 0.9, '#a06a42', 0.42), leather_dark: F('leather', 0.9, '#3f2c22', 0.4), leather_black: F('leather', 0.9, '#1f1e1d', 0.38),
   curtain: F('linen', 0.8, '#f6f1e8', 0.98, { two: 1, thin: 0.35 }), bedlinen: F('linen', 1.2, '#f7f4ee', 0.95), deck: F('deck', 2.4, null, 0.62, { rep: 0.5 }), slab: F('concrete', 4, '#cbc8c1', 0.8), paver: F('pavement', 2.4, '#d3d0ca', 0.75), soil: P('#2a1f17', 1),
-  grille: F('grille', 0.12, null, 0.38, { flat: 1, metal: 0.5 }), paper: P('#e8dfcc', 0.92), wax: P('#f2e8d2', 0.55), stoneware: P('#a99a85', 0.5), clay_dark: P('#2b2724', 0.42), clay_red: P('#7a4632', 0.6), amber: P('#4a2208', 0.08), drink_red: P('#4a0710', 0.04), drink_whisky: P('#a4530f', 0.04), glass_edge: P('#9fd6c4', 0.12), lemon: P('#d9a516', 0.45), apple: P('#7d9a35', 0.35), leaf_sage: P('#73826c', 0.7, { two: 1 }), leaf_olive: P('#4f5a33', 0.65, { two: 1 }), twig: P('#4b3a2b', 0.85),
+  grille: F('grille', 0.12, null, 0.38, { flat: 1, metal: 0.5 }), paper: P('#e8dfcc', 0.92), wax: P('#f2e8d2', 0.55), lava: P('#332c28', 0.95), stoneware: P('#a99a85', 0.5), clay_dark: P('#2b2724', 0.42), clay_red: P('#7a4632', 0.6), amber: P('#4a2208', 0.08), bottle_green: P('#10180c', 0.05), bottle_olive: P('#2b2f10', 0.05), foil_wine: P('#4b1216', 0.36, { metal: 0.55 }), foil_dark: P('#1d1c1c', 0.34, { metal: 0.55 }), foil_gold: P('#c79a4b', 0.3, { metal: 1 }), drink_red: P('#4a0710', 0.04), drink_whisky: P('#a4530f', 0.04), glass_edge: P('#9fd6c4', 0.12), lemon: P('#d9a516', 0.45), apple: P('#7d9a35', 0.35), leaf_sage: P('#73826c', 0.7, { two: 1 }), leaf_olive: P('#4f5a33', 0.65, { two: 1 }), twig: P('#4b3a2b', 0.85),
   white: P('#f3f1ec', 0.5), ceiling: P('#f4f1ea', 0.95), lacquer_white: P('#ecebe7', 0.22), lacquer_black: P('#141416', 0.16), lacquer_ink: P('#1d2f4a', 0.2), lacquer_green: P('#21392f', 0.2), lacquer_red: P('#5a1d1c', 0.2), porcelain: P('#f7f7f5', 0.1),
-  frame: P('#26231f', 0.4, { metal: 0.6 }), brass: P('#c79a4e', 0.26, { metal: 1 }), steel: P('#c4c6c8', 0.25, { metal: 1 }), blacksteel: P('#1c1c1e', 0.42, { metal: 0.7 }), mirror: P('#e8ecec', 0.02, { metal: 1 }), glassware: P('#dfe8e6', 0.05, { metal: 0 }), screen: P('#0b0e14', 0.12),
+  frame: P('#26231f', 0.4, { metal: 0.6 }), brass: P('#c9ac78', 0.26, { metal: 1 }), steel: P('#c4c6c8', 0.25, { metal: 1 }), blacksteel: P('#1c1c1e', 0.42, { metal: 0.7 }), mirror: P('#e8ecec', 0.02, { metal: 1 }), glassware: P('#dfe8e6', 0.05, { metal: 0 }), screen: P('#0b0e14', 0.12),
   glow_flame: { color: [1, 0.62, 0.24], emit: 16, rough: 1, metal: 0 }, glow_warm: { color: [1, 0.78, 0.53], emit: 9, rough: 1, metal: 0 }, glow_shade: { color: [1, 0.8, 0.58], emit: 2.6, rough: 1, metal: 0 }, glow_linen: { color: [1, 0.8, 0.58], emit: 2.6, rough: 1, metal: 0 }, glow_bulb: { color: [1, 0.82, 0.6], emit: 14, rough: 1, metal: 0 }, glow_fire: { color: [1, 0.36, 0.07], emit: 7, rough: 1, metal: 0 }, glow_cove: { color: [1, 0.8, 0.57], emit: 4, rough: 1, metal: 0 },
   ...PRINTED, leaf: P('#2f4a2a', 0.6, { two: 1 }),
 })

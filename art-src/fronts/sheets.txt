@@ -1,0 +1,22 @@
+brick_red.png 1536x1024 15 378 7 340
+brick_paint.png 1536x1024 15 379 0 350
+brick_buff.png 1536x1024 3 382 22 335
+iron_white.png 1536x1024 15 377 8 350
+iron_grey.png 1536x1024 0 384 2 341
+stone_loft.png 1536x1024 0 384 9 340
+warehouse.png 1536x1024 3 383 0 340
+tenement.png 1536x1024 0 384 4 341
+prewar_office.png 1536x1024 13 378 0 340
+deco.png 1536x1024 0 384 0 341.33
+gothic.png 1536x1024 0 384 6 341
+apartment.png 1536x1024 1 384 10 338
+block.png 1536x1024 0 384 0 340
+precast.png 1536x1024 3 383 0 341
+ribbon.png 1536x1024 6 382 2 341
+granite.png 1536x1024 4 382 8 338
+curtain.png 1536x1024 1 384 5 339
+residence.png 1536x1024 5 381 9 332
+condo.png 1536x1024 0 384 5 340
+party_brick.png 1536x1024
+party_render.png 1536x1024
+windowless.png 1536x1024

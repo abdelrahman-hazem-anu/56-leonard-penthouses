@@ -3,7 +3,7 @@
 import sys, os, json, glob
 import numpy as np
 TIMES = ('sunset', 'morning', 'night'); DAY = json.load(open(os.path.dirname(os.path.abspath(__file__)) + '/../src/times.json'))['morning']
-MIX = dict(sunset=dict(lamps=np.array([1, 1, 1]), evening=np.array([1, 1, 1])), night=dict(lamps=np.array([1, 1, 1]), evening=np.array([0.05, 0.07, 0.10])), morning=dict(morning=np.array([1, 1, 1]), bounce=np.array([1, 1, 1]), lamps=np.array([0.13, 0.13, 0.13])))  # in the morning the lamps are turned down, for the rooms without a window
+MIX = dict(sunset=dict(lamps=np.array([1, 1, 1]), evening=np.array([1, 1, 1])), night=dict(lamps=np.array([1, 1, 1]), evening=np.array([0.05, 0.07, 0.10])), morning=dict(morning=np.array([1.2, 1, 0.76]), bounce=np.array([1, 1, 1]), lamps=np.array([0.13, 0.13, 0.13])))  # in the morning the lamps are turned down, for the rooms without a window. The sky in the photograph is a much deeper blue than the light that comes from a real sky (measured: four times as much blue as red on a terrace in the shade, instead of about twice), so its light is brought closer to white
 
 def slide(K, w, ax):  # weighted mean of K over a window w that runs along one axis, mirrored at the ends
     m = len(w) // 2; return np.lib.stride_tricks.sliding_window_view(np.pad(K, [(m, m) if i == ax else (0, 0) for i in range(K.ndim)], 'symmetric'), len(w), ax) @ w
@@ -23,7 +23,7 @@ class Seams:
             I = slice(i, i + 400); near = (O[I] @ O.T < -0.999) & (N4[I] @ N4.T > 0.999); r, c = np.nonzero(near); r = r + i; k = r < c; r, c = r[k], c[k]; d = S[c] - S[r]
             k = (np.abs((d * N4[r]).sum(1)) < 0.0025) & (np.abs((d * O[r]).sum(1)) < 0.014); r, c, d = r[k], c[k], d[k]; sg = np.sign((D[r] * D[c]).sum(1)); t0 = (d * D[r]).sum(1); t1 = t0 + sg * L[c]; lo, hi = np.maximum(0, np.minimum(t0, t1)), np.minimum(L[r], np.maximum(t0, t1)); k = hi - lo > 0.04
             s.pairs += list(zip(r[k].tolist(), c[k].tolist(), sg[k].tolist(), t0[k].tolist(), lo[k].tolist(), hi[k].tolist()))
-        s.n = n; s.up = N[:, 2]
+        s.n = n; s.up = N[:, 2]; s.Q, s.N, s.hid, s.panel = Q, N, {}, set()
     def sheet(s, A, e):  # the light of one rectangle as [away from edge e, along edge e], and its size in metres
         q, k = e % s.n, e // s.n; (x, y), (w, h) = s.lo[q], s.wh[q]; I = A[y:y + h, x:x + w]; I = I.transpose(1, 0, 2) if s.rot[q] else I; la, lb = s.la[q], s.lb[q]  # now [b, a]
         if k > 1: I = I.transpose(1, 0, 2); la, lb = lb, la
@@ -46,6 +46,40 @@ class Seams:
                 if not new.any(): break
                 K[new] = (slide(slide(K, three, 0), three, 1)[new] / den[new][:, None]); good |= new
             I[:] = K; s.rim(A, q)
+        return A
+    def cover(s, T, deep=0.045, fine=3):
+        """Which points of a wall lie under a moulding, a picture frame or a socket. T: all triangles that may stand in front of it. Each point is tested in fine x fine places."""
+        lo, hi = T.min(1), T.max(1); size = (hi - lo).max(1); far = np.nonzero(size > 0.3)[0]; near = np.nonzero(size <= 0.3)[0]; rows = [near[np.argsort(lo[near, i])] for i in range(3)]; keys = [lo[r, i] for i, r in enumerate(rows)]
+        for q in np.nonzero((s.up < 0.5) & (np.minimum(s.la, s.lb) >= 0.32))[0]:  # narrow strips are looked after by calm()
+            (w, h), la, lb, o, n = s.wh[q], s.la[q], s.lb[q], s.Q[q, 0], s.N[q]; w, h = (h, w) if s.rot[q] else (w, h); a, b = (s.Q[q, 1] - o) / la, (s.Q[q, 2] - o) / lb; pa, pb = la / (w - 0.4), lb / (h - 0.4); B = np.concatenate([s.Q[q], s.Q[q] + n * deep]); l_, h_ = B.min(0), B.max(0); ax = int(np.abs(n).argmax())
+            i, j = np.searchsorted(keys[ax], [l_[ax] - 0.3, h_[ax]]); k = np.concatenate([rows[ax][i:j], far])
+            for i in (ax, (ax + 1) % 3, (ax + 2) % 3): k = k[(lo[k, i] < h_[i] + 1e-4) & (hi[k, i] > l_[i] - 1e-4)]
+            if len(k): t = T[k]; d = (t - o) @ n; z = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]); k = k[(d.max(1) > 0.0004) & (d.min(1) < deep) & (np.abs(z @ n) > 0.12 * np.linalg.norm(z, axis=1))]  # what stands straight out of the wall covers nothing
+            if not len(k): continue
+            t = T[k]; turn = np.linalg.norm(np.roll(t, -1, 1) - t, axis=2).argmax(1); t = np.take_along_axis(t, ((turn[:, None] + np.arange(3)) % 3)[..., None], 1) - o; e, f = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]; long = np.linalg.norm(e, axis=1); high = np.linalg.norm(np.cross(e, f), axis=1) / np.maximum(long, 1e-9)
+            g = 0.9 * min(pa, pb) / fine; m, r = np.ceil(long / g).astype(int) + 1, np.ceil(high / g).astype(int) + 1; C = np.zeros((h * fine, w * fine), bool); c = m * r; end = np.cumsum(c); i = 0
+            while i < len(k):  # a few million test points at a time
+                j = max(i + 1, int(np.searchsorted(end, (end[i - 1] if i else 0) + 3e6))); c_ = c[i:j]; of = np.repeat(np.arange(i, j), c_); at = np.arange(c_.sum()) - np.repeat(np.cumsum(c_) - c_, c_); y = (at // m[of] + 0.5) / r[of]; x = (at % m[of] + 0.5) / m[of] * (1 - y); i = j
+                d, u, v = (t[of, 0] @ z + (e @ z)[of] * x + (f @ z)[of] * y for z in (n, a, b)); ok = (d > 0.0004) & (d < deep) & (u > -0.2 * pa) & (u < la + 0.2 * pa) & (v > -0.2 * pb) & (v < lb + 0.2 * pb); C[np.clip(((v[ok] / pb + 0.2) * fine).astype(int), 0, h * fine - 1), np.clip(((u[ok] / pa + 0.2) * fine).astype(int), 0, w * fine - 1)] = True
+            if C.any(): s.hid[int(q)] = C.reshape(h, fine, w, fine).mean((1, 3))
+    def bare(s, A):
+        """Under a moulding the wall is dark, and at the size of one point of light that shows beside it as stains. Such points take over the light of the open wall next to them."""
+        A = A.copy(); three = np.ones(3)
+        for q, c in s.hid.items():
+            I, la, lb = s.sheet(A, q); good = c < 0.12
+            if good.all() or not good.any() or min(I.shape[:2]) < 3: continue
+            if q in s.panel:  # on painted panelling the mouldings throw shadows much finer than the points of light. The page draws them live, so here the light runs on evenly, as if the wall were plain
+                near = c >= 0.12; near = near | (most(near.T.astype(np.float32), 0).T > 0); lum = I.mean(2)
+                for i in (1, 2): near[i:] |= c[:-i] >= 0.12; near[:-i] |= c[i:] >= 0.12
+                ok = ((~near) & (lum > 0.1 * np.median(lum))).astype(np.float32); d = (I.shape[1] - 0.4) / la; K, den = 0, 1e-9
+                for far, part in ((0.2, 1), (0.6, 1e-3), (1.8, 1e-6)): v, u = (bell(max(1, min(int(far * d), n - 1))) for n in I.shape[:2]); K = K + part * slide(slide(I * ok[..., None], v, 0), u, 1); den = den + part * slide(slide(ok, v, 0), u, 1)
+                if ok.any(): v, u = (bell(max(1, min(int(0.2 * d), n - 1))) for n in I.shape[:2]); I[:] = slide(slide(K / den[..., None], v, 0), u, 1); s.rim(A, q); continue
+            K = I * good[..., None]
+            for _ in range(9):
+                den = slide(slide(good.astype(np.float32), three, 0), three, 1); new = ~good & (den > 0.5)
+                if not new.any(): break
+                K[new] = (slide(slide(K, three, 0), three, 1)[new] / den[new][:, None]); good |= new
+            I[good] = K[good]; s.rim(A, q)
         return A
     def calm(s, A):
         """Narrow strips are only a few points wide and come out stained, so their light is evened out along them. Points that sit inside something else are black and do not count."""
@@ -123,15 +157,38 @@ def openness(V, F, M, free):
     for m in np.unique(of_[free < 1]).tolist(): k = of_ == m; c = np.unique(cell[k & (V[:, 2] > 1.6)]); free[k & np.isin(cell, (c[:, None] + near).ravel())] = 1
     return free
 
+def big(V, F, size=0.16):
+    """Which triangles belong to a piece at least this large. For the view from outside, where a tassel or a fork cannot be seen."""
+    lab = np.arange(len(V))
+    while True:
+        low = lab[F].min(1); new = lab.copy(); [np.minimum.at(new, F[:, i], low) for i in range(3)]; new = new[new]
+        if (new == lab).all(): break
+        lab = new
+    lo, hi = np.full((len(V), 3), 1e9), np.full((len(V), 3), -1e9); np.minimum.at(lo, lab, V); np.maximum.at(hi, lab, V); return (np.linalg.norm(np.maximum(hi - lo, 0), axis=1) >= size)[lab[F[:, 0]]]
+def coarse(V, F, size=0.05):
+    """The same shape with all points inside one small cube melted into one. Returns the new points, the new triangles and the new number of every old point."""
+    _, of = np.unique(np.round(V / size).astype(np.int64) @ np.array([1, 1 << 20, 1 << 40]), return_inverse=True); of = of.ravel(); f = of[F]; f = f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2])]; _, k = np.unique(np.sort(f, 1), axis=0, return_index=True); used, f = np.unique(f[np.sort(k)], return_inverse=True); to = np.full(of.max() + 1, len(used)); to[used] = np.arange(len(used)); of = to[of]
+    return pool(V, of, len(used)), f.reshape(-1, 3), of
+def pool(X, of, n): c = np.maximum(np.bincount(of, minlength=n + 1), 1); return np.stack([np.bincount(of, X[:, i], n + 1) / c for i in range(X.shape[1])], 1)[:n]
+
+def bent(V, N, F, size=55.0):
+    """How the surface is bent at every point: 1 = a sharp ridge, -1 = a deep crease, 0 = flat. Points in the same place count as one, so hard edges are found too."""
+    _, one, of = np.unique(np.round(V * 5000).astype(np.int64) @ np.array([1, 1 << 20, 1 << 40]), return_index=True, return_inverse=True); n = len(one); P = V[one]; Q = np.stack([np.bincount(of, N[:, i], n) for i in range(3)], 1); Q /= np.linalg.norm(Q, axis=1, keepdims=True) + 1e-9
+    f = of[F]; a = np.concatenate([f[:, 0], f[:, 1], f[:, 2]]); b = np.concatenate([f[:, 1], f[:, 2], f[:, 0]]); e = np.unique(np.minimum(a, b).astype(np.int64) * n + np.maximum(a, b)); a, b = e // n, e % n; ok = a != b; a, b = a[ok], b[ok]; a, b = np.concatenate([a, b]), np.concatenate([b, a])
+    d = P[b] - P[a]; l2 = np.maximum((d * d).sum(1), 1e-7); w = 1 / np.sqrt(l2); W = np.bincount(a, w, n) + 1e-9; h = np.bincount(a, -(Q[a] * d).sum(1) / l2 * w, n) / W
+    for _ in range(2): h = 0.5 * h + 0.5 * np.bincount(a, h[b] * w, n) / W
+    return np.tanh(h / size)[of]
+
 def mix(PID, WORK, OUT, log=print):
-    z = np.load(f'{WORK}/{PID}_bake.npz'); lit, vtx, glass, emit = ([z[f'{k}{i}'] for i in range(n)] for k, n in (('lit', 7), ('vtx', 6), ('glass', 6), ('emit', 6))); FV, FF, near, alb, grid, (gx0, gy0, CELL), SIZE = z['FV'], z['FF'], z['near'], z['alb'], z['grid'], z['at'], int(z['size']); made = z['made'] if 'made' in z else np.array([[1.25, 1.27, 1.3], [7.4, 6.1, 4.5]]); sky, sun = np.array(DAY['skyGain']) / made[0], np.array(DAY['sunlight']) / made[1]  # sky and sun may have been made stronger or weaker since the bake
+    z = np.load(f'{WORK}/{PID}_bake.npz'); lit, vtx, glass, emit = ([z[f'{k}{i}'] for i in range(n)] for k, n in (('lit', 7), ('vtx', 6), ('glass', 6), ('emit', 6))); FV, FF, near, alb, grid, (gx0, gy0, CELL), SIZE = z['FV'], z['FF'], z['near'], z['alb'], z['grid'], z['at'], int(z['size']); keep = big(FV, FF.reshape(-1, 3), 0.2); ids, FF = np.unique(FF.reshape(-1, 3)[keep], return_inverse=True); FV, near, alb = FV[ids], near[ids], alb[ids]; FV, FF, club = coarse(FV, FF.reshape(-1, 3)); FF = FF.ravel(); made = z['made'] if 'made' in z else np.array([[1.25, 1.27, 1.3], [7.4, 6.1, 4.5]]); sky, sun = np.array(DAY['skyGain']) / made[0], np.array(DAY['sunlight']) / made[1]  # sky and sun may have been made stronger or weaker since the bake
     scale = lambda k: sky if k == 'morning' else sun if k in ('bounce', 'beam') else 1
     A, L, FC, wall, soft = {}, {}, {}, {}, {}; seams = Seams(lit[0], lit[1], lit[6], SIZE); cloth = Cloth(vtx[0], vtx[1], vtx[3]); free = openness(vtx[0], vtx[3], vtx[4], z['free']) if 'free' in z else None
+    seams.cover(np.concatenate([vtx[0][vtx[3]], lit[0][lit[3]]]).astype(np.float32)); seams.panel = set(np.nonzero(lit[4][::2] == 'white')[0].tolist()); log('walls with something on them', len(seams.hid))
     for t in TIMES:
-        A[t] = sum(z['A_' + k].astype(np.float32) * np.array(w * scale(k), np.float32) for k, w in MIX[t].items()); was = seams.step(A[t]); A[t] = seams.close(seams.clean(seams.calm(seams.fill(A[t])))); now = seams.step(A[t]); log(t, 'joints', len(was), 'steps %.3f -> %.3f, worst tenth %.3f -> %.3f' % (was.mean(), now.mean(), np.percentile(was, 90), np.percentile(now, 90))) if len(was) else 0; L[t] = cloth.lift(sum(z['L_' + k].astype(np.float32) * np.array(w * scale(k), np.float32) for k, w in MIX[t].items())); L[t] = cloth.calm(L[t] if free is None else cloth.soften(L[t], free))
+        A[t] = sum(z['A_' + k].astype(np.float32) * np.array(w * scale(k), np.float32) for k, w in MIX[t].items()); was = seams.step(A[t]); A[t] = seams.close(seams.clean(seams.calm(seams.bare(seams.fill(A[t]))))); now = seams.step(A[t]); log(t, 'joints', len(was), 'steps %.3f -> %.3f, worst tenth %.3f -> %.3f' % (was.mean(), now.mean(), np.percentile(was, 90), np.percentile(now, 90))) if len(was) else 0; L[t] = cloth.lift(sum(z['L_' + k].astype(np.float32) * np.array(w * scale(k), np.float32) for k, w in MIX[t].items())); L[t] = cloth.calm(L[t] if free is None else cloth.soften(L[t], free))
         used = A[t][A[t].sum(2) > 0].max(1); wall[t] = float(np.percentile(used, 99.0)) * 1.05; soft[t] = float(np.percentile(L[t].max(1), 99.7)) * 1.05; A[t][::-1].astype(np.float32).tofile(f'{WORK}/{PID}.{t}_lm.raw'); far = L[t][near]
         if t == 'morning': far = far + z['L_beam'][near].astype(np.float32) * sun; (A[t] + z['A_beam'].astype(np.float32) * sun)[::-1].astype(np.float32).tofile(f'{WORK}/{PID}.{t}_far.raw')  # seen from outside, the patches of sun come from the bake
-        FC[t] = alb * far; log(t, 'range %.2f %.2f' % (wall[t], soft[t]), 'mean', A[t][A[t].sum(2) > 0].mean(0).round(3).tolist())
+        FC[t] = pool(alb * far, club, len(FV)); log(t, 'range %.2f %.2f' % (wall[t], soft[t]), 'mean', A[t][A[t].sum(2) > 0].mean(0).round(3).tolist())
     fr = {t: max(1.0, float(np.percentile(FC[t].max(1), 99.0))) for t in TIMES}; wide = max(1.0, float(np.percentile((A['morning'] + z['A_beam'] * sun).max(2), 99.5)))
     m = float(A['morning'][A['morning'].sum(2) > 0].mean()); fill = round(min(1.4, max(0.9, (0.13 / m) ** 0.6)), 2); log('morning brightened by', fill)  # a home with dark walls gets a longer exposure
     json.dump(dict(size=SIZE, wall=wall, far=dict(wall, morning=wide)), open(f'{WORK}/{PID}_lm.json', 'w'))
@@ -148,7 +205,7 @@ def mix(PID, WORK, OUT, log=print):
                 for mat in np.unique(M[R == room]):
                     f = F[(R == room) & (M == mat)]; ids, inv = np.unique(f, return_inverse=True); v, n, u = V[ids], N[ids], U[ids]; mn, mx = v.min(0), v.max(0); c, s = (mn + mx) / 2, max(1e-3, float((mx - mn).max() / 2)); q = np.round((v - c) / s * 32767).astype(np.int16)
                     g = dict(k=kind, r=str(room), m=str(mat), n=len(ids), i=int(f.size), c=[round(float(c[0]), 4), round(float(c[2]), 4), round(float(-c[1]), 4)], s=round(s, 6), h=[round(float(x), 2) for x in ((mx - mn) / 2)[[0, 2, 1]]])
-                    g['p'] = put(np.column_stack([q[:, 0], q[:, 2], -q[:, 1], np.zeros(len(q), np.int16)]).astype(np.int16)); nq_ = np.round(n * 127).astype(np.int8); g['nm'] = put(np.column_stack([nq_[:, 0], nq_[:, 2], -nq_[:, 1], np.zeros(len(q), np.int8)]).astype(np.int8))
+                    g['p'] = put(np.column_stack([q[:, 0], q[:, 2], -q[:, 1], np.zeros(len(q), np.int16)]).astype(np.int16)); nq_ = np.round(n * 127).astype(np.int8); g['nm'] = put(np.column_stack([nq_[:, 0], nq_[:, 2], -nq_[:, 1], np.round(X[0][ids] * 127) if kind == 'vtx' else np.zeros(len(q), np.int8)]).astype(np.int8))
                     u = u - np.floor(u.min(0)) if str(mat)[:4] not in ('art_', 'rug_', 'flam') else u; u0 = u.min(0); us = np.maximum(u.max(0) - u0, 1e-6); g['u'] = put(np.round((u - u0) / us * 65535).astype(np.uint16)); g['uo'] = [round(float(z_), 5) for z_ in (*u0, *us)]
                     if kind == 'lit': g['x'] = put(np.round(X[0][ids] * 65535).astype(np.uint16))
                     elif kind == 'vtx':  # one set of light colours per time of day
@@ -161,7 +218,7 @@ def mix(PID, WORK, OUT, log=print):
         head = json.dumps(dict(groups=groups, **extra), separators=(',', ':')).encode(); head += b' ' * (-len(head) % 4)
         with open(path, 'wb') as o: o.write(np.array([len(head)], np.uint32).tobytes()); o.write(head); [o.write(b) for b in blobs]
         log(os.path.basename(path), len(groups), 'groups', round(os.path.getsize(path) / 1e6, 2), 'MB')
-    write(f'{OUT}/{PID}.shell.bin', dict(lit=lit), dict(range=wall, farRange=dict(wall, morning=wide), far=1, fill=fill)); write(f'{OUT}/{PID}.rooms.bin', dict(vtx=vtx, glass=glass, emit=emit), dict(range=soft, grid=1))
+    write(f'{OUT}/{PID}.shell.bin', dict(lit=lit), dict(range=wall, farRange=dict(wall, morning=wide), far=1, fill=fill)); write(f'{OUT}/{PID}.rooms.bin', dict(vtx=[*vtx, bent(vtx[0], vtx[1], vtx[3])], glass=glass, emit=emit), dict(range=soft, grid=1))
 
 if __name__ == '__main__':
     work, out, *ids = sys.argv[1:]
